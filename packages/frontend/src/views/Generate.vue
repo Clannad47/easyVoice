@@ -172,12 +172,22 @@
                   />
                 </el-select>
               </el-form-item>
+              <el-form-item label="语速（%）">
+                <el-slider v-model="audioConfig.mingRate" :min="MING_MIN_RATE" :max="99" :format-tooltip="formatRate" aria-label="Ming 语速（%）" />
+              </el-form-item>
+              <el-form-item label="音量（%）">
+                <el-slider v-model="audioConfig.mingVolume" :min="-99" :max="99" :format-tooltip="formatVolume" aria-label="Ming 音量（%）" />
+              </el-form-item>
+              <el-form-item label="音调（Hz）">
+                <el-slider v-model="audioConfig.mingPitch" :min="-99" :max="99" :format-tooltip="formatPitch" aria-label="Ming 音调（Hz）" />
+              </el-form-item>
             </el-form>
             <div v-if="mingError">
               <p role="alert">{{ mingError }}</p>
               <el-button class="ev-ghost" :loading="mingLoading" @click="loadMingVoices">重试</el-button>
             </div>
-            <p v-else-if="mingCatalog" class="hint">默认音色：{{ mingCatalog.defaultVoice }}。不提供语速、音调和音量调节。</p>
+            <p v-else-if="mingCatalog" class="hint">默认音色：{{ mingCatalog.defaultVoice }}。</p>
+            <p class="hint">Ming 在合成后调整语速、音调和音量。音调以 200 Hz 为参考，例如 +20 Hz 表示升高 10%。</p>
           </div>
 
           <div v-else class="ai-settings">
@@ -328,6 +338,7 @@ import {
   getMingVoices,
   type GenerateRequest,
   type MingVoiceCatalog,
+  MING_MIN_RATE,
 } from '@/api/tts'
 
 const generationStore = useGenerationStore()
@@ -682,6 +693,10 @@ const buildParams = (text: string): GenerateRequest => {
   } else if (voiceMode === 'ming') {
     params.engine = 'ming'
     if (audioConfig.mingVoice) params.voice = audioConfig.mingVoice
+    const { mingRate, mingPitch, mingVolume } = audioConfig
+    params.rate = formatRate(mingRate)
+    params.pitch = formatPitch(mingPitch)
+    params.volume = formatVolume(mingVolume)
   } else {
     params.useLLM = true
     if (usingServerLlm.value) {
@@ -831,7 +846,8 @@ const generateAudioTask = async () => {
     }
     const streamFileId = streamed.fileId
     showStreamButton.value = true
-    const progress = createStreamProgress(estimateSpeechSeconds(params.text, params.engine === 'ming' ? 0 : audioConfig.rate))
+    const rate = params.engine === 'ming' ? Number.parseInt(params.rate ?? '0', 10) : audioConfig.rate
+    const progress = createStreamProgress(estimateSpeechSeconds(params.text, rate))
     const onProgress = () => {
       if (!run.isLive(runId)) return
       // exact decoded length streamed so far (MP3 frame count), not audio.duration (Infinity under MSE)

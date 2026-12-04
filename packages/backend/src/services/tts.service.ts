@@ -45,7 +45,8 @@ export async function generateTTS(params: SynthesisParams, task?: Task): Promise
   const text = params.text
   const spoken = preprocessTextForTts(text)
   const engine = ming ? mingTtsEngine.name : undefined
-  const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine })
+  const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine },
+    ming ? { prefix: 'ming-prosody-v1' } : undefined)
   if (!useLLM) {
     const cache = await audioCacheInstance.getAudio(cacheKey)
     if (cache) {
@@ -160,7 +161,7 @@ async function buildSegmentList(
       return output
     }
     const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine },
-      engine === 'ming' ? { prefix: 'ming-segment' } : undefined)
+      engine === 'ming' ? { prefix: 'ming-segment-prosody-v1' } : undefined)
     const cache = await audioCacheInstance.getAudio(cacheKey)
     let audio: string
     if (cache?.audio && (await exists(cache.audio)) && (await exists(`${cache.audio}.json`))) {

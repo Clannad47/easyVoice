@@ -11,6 +11,7 @@ import fs from 'fs/promises'
 import { planSpeech, preprocessTextForTts, SpeechUnit } from './textNormalize'
 import { generateSingleVoiceBuffer, generateSingleVoiceStream } from './edge-tts.service'
 import { synthesizeMingSegment } from './ming-tts.service'
+import { azureTtsEngine } from '../tts/engines/azureTts'
 import { mingTtsEngine } from '../tts/engines/mingTts'
 import { silentMp3 } from '../utils/mp3'
 import { toSegmentDoc } from '../utils/subtitle'
@@ -57,7 +58,8 @@ export async function generateTTSStream(params: SynthesisParams, task: Task) {
       return
     }
 
-    const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine })
+    const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine },
+      engine === 'ming' ? { prefix: 'ming-prosody-v1' } : undefined)
     const cache = !useLLM ? await audioCacheInstance.getAudio(cacheKey) : null
     if (cache) {
       logger.info(`Cache hit: ${voice} ${text.slice(0, 10)}`)
@@ -89,7 +91,7 @@ export async function generateTTSStream(params: SynthesisParams, task: Task) {
   }
 }
 
-type DialogueParams = SynthesisParams & { emotion?: string; pauseBeforeMs?: number; pauseAfterMs?: number }
+type DialogueParams = Omit<SynthesisParams, 'engine'> & Pick<CastSegment, 'engine' | 'emotion'> & { pauseBeforeMs?: number; pauseAfterMs?: number }
 
 /**
  * /generateJson: caller supplies the segment list. Each item goes through the same plan
@@ -288,6 +290,11 @@ async function streamSegments(
       } else if (seg.engine === 'ming') {
         if (seg.emotion) mingReferences ??= new Map()
         const audio = await synthesizeMingSegment(seg, subtitlePath, abort.signal, mingReferences)
+        await writeOut(audio)
+      } else if (seg.engine === 'azure') {
+        const { audio, durationMs } = await azureTtsEngine.synthesizeSegment(seg.text, { ...seg, signal: abort.signal })
+        const cue = { part: seg.text, start: 0, end: durationMs, kind: 'segment' as const }
+        await fs.writeFile(subtitlePath, JSON.stringify(toSegmentDoc([cue], durationMs)), { signal: abort.signal })
         await writeOut(audio)
       } else if (!liveDone) {
         liveDone = true
