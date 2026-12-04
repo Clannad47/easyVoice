@@ -15,6 +15,7 @@ import { dialogueEmotions } from '../schema/dialogue'
 import { validateJson } from '../schema/generate'
 import { mingTtsEngine } from '../tts/engines/mingTts'
 import { dialogueAIAvailable } from '../services/dialogue.service'
+import dialogueTaskRoutes from './dialogueTasks.route'
 
 const router = Router()
 
@@ -80,5 +81,6 @@ router.post('/generate', pickSchema, generateAudio)
 router.post('/generateJson', validateJson, generateJson)
 router.post('/dialogue/validate', validateScript)
 router.post('/dialogue/plan', planScript)
+router.use('/dialogue/tasks', dialogueTaskRoutes)
 
 export default router

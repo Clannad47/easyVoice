@@ -1,11 +1,12 @@
 import type { Request, Response } from 'express'
 import { ZodError } from 'zod'
-import { dialogueScriptSchema } from '../schema/dialogue'
+import { dialogueDraftSchema, dialogueScriptSchema } from '../schema/dialogue'
 import { dialogueAIAvailable, dialogueSourceSchema, planDialogue } from '../services/dialogue.service'
 import { LlmRequestError } from '../utils/openai'
 
 export function validateScript(req: Request, res: Response) {
-  const script = dialogueScriptSchema.safeParse(req.body)
+  const schema = req.query.mode === 'draft' ? dialogueDraftSchema : dialogueScriptSchema
+  const script = schema.safeParse(req.body)
   if (!script.success) {
     res.status(400).json({ code: 400, success: false, errors: script.error.issues })
     return

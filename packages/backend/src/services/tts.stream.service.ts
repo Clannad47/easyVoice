@@ -1,5 +1,8 @@
 import path from 'path'
 import { Readable, PassThrough } from 'stream'
+import { finished } from 'node:stream/promises'
+import type { WriteStream } from 'node:fs'
+import type { DialogueOutcome } from '../storage/dialogueTasks'
 import { AUDIO_DIR, SEGMENT_MAX_RETRIES, SEGMENT_RETRY_BASE_DELAY_MS } from '../config'
 import { logger } from '../utils/logger'
 import { getPrompt } from '../llm/prompt/generateSegment'
@@ -103,11 +106,12 @@ export function planJsonItems(items: DialogueParams[]): CastSegment[] {
   })
 }
 
-export async function generateTTSStreamJson(formatedBody: DialogueParams[], task: Task) {
+export async function generateTTSStreamJson(formatedBody: DialogueParams[], task: Task, tracked = false): Promise<DialogueOutcome> {
   try {
-    await streamSegments(task, fromList(planJsonItems(formatedBody)))
+    return await streamSegments(task, fromList(planJsonItems(formatedBody)), undefined, tracked)
   } catch (err) {
     failStream(task, err as Error)
+    return { status: 'failed', message: (err as Error).message }
   }
 }
 
@@ -172,8 +176,9 @@ async function* castWithLLM(
 async function streamSegments(
   task: Task,
   source: AsyncIterable<CastSegment>,
-  getWarning?: () => string | undefined
-): Promise<void> {
+  getWarning?: () => string | undefined,
+  tracked = false
+): Promise<DialogueOutcome> {
   const { res, segment } = task.context as Required<NonNullable<Task['context']>>
   // Pull the first segment before sending headers so a first-chunk AI fallback can be flagged.
   const iterator = source[Symbol.asyncIterator]()
@@ -216,10 +221,18 @@ async function streamSegments(
   res.once('close', onClose)
   if (res.destroyed) onClose()
   let started = false
+  let fileSaved: Promise<Error | undefined> | undefined
+  let localFile: WriteStream | undefined
+  const discardOutput = async () => {
+    if (!tracked || !started) return
+    localFile?.destroy()
+    await fileSaved
+    await Promise.all([fs.rm(output, { force: true }), fs.rm(output.replace(/\.mp3$/, '.srt'), { force: true })])
+  }
   const startResponse = () => {
     if (started) return
     started = true
-    streamToResponse(res, outputStream, {
+    localFile = streamToResponse(res, outputStream, {
       headers: {
         'content-type': 'application/octet-stream',
         'x-generate-tts-type': 'stream',
@@ -228,11 +241,18 @@ async function streamSegments(
         'Access-Control-Expose-Headers': 'x-generate-tts-type, x-generate-tts-id, x-generate-tts-warning',
       },
       fileName: segment.id,
+      endResponse: !tracked,
       onEnd: () => {
         task.endTask?.(task.id)
         logger.info(`Streaming ${task.id} finished`)
       },
     })
+    if (localFile) {
+      fileSaved = finished(localFile).then(() => undefined, (err: Error) => {
+        if (!tracked) logger.error(`Audio file write failed: ${err.message}`)
+        return err
+      })
+    }
   }
 
   const jsonPaths: string[] = []
@@ -333,14 +353,17 @@ async function streamSegments(
       }
     }
     await cleanupTmp(tmpDir)
-    return
+    await discardOutput()
+    return cancelled ? { status: 'cancelled', message: '已取消生成。' } : { status: 'failed', message: error.message }
   }
 
   if (cancelled) {
     logger.info(`Streaming ${task.id} cancelled after ${index} segment(s); skipping SRT`)
     await cleanupTmp(tmpDir)
-    return
+    await discardOutput()
+    return { status: 'cancelled', message: '已取消生成。' }
   }
+  let subtitleError: Error | undefined
   try {
     const srtPath = output.replace(/\.mp3$/, '.srt')
     const { durationMs, cues } = await buildSrtFromSegments(
@@ -349,12 +372,30 @@ async function streamSegments(
     )
     logger.info(`SRT built: ${cues} cues, ${(durationMs / 1000).toFixed(2)}s over ${jsonPaths.length} segment(s)`)
   } catch (err) {
+    subtitleError = err as Error
     logger.error(`SRT build failed: ${(err as Error).message}`)
   }
   await cleanupTmp(tmpDir)
-  if (cancelled) return
+  if (cancelled) {
+    await discardOutput()
+    return { status: 'cancelled', message: '已取消生成。' }
+  }
+  if (tracked && subtitleError) {
+    if (res.headersSent) outputStream.emit('error', subtitleError)
+    else failStream(task, subtitleError)
+    task.endTask?.(task.id)
+    await discardOutput()
+    return { status: 'failed', message: subtitleError.message }
+  }
   startResponse()
   outputStream.end()
+  const fileError = tracked ? await fileSaved : undefined
+  if (fileError || cancelled) {
+    await discardOutput()
+    return cancelled ? { status: 'cancelled', message: '已取消生成。' }
+      : { status: 'failed', message: '无法保存生成的音频。' }
+  }
+  return { status: 'completed', file: segment.id }
 }
 
 function failStream(task: Task, error: Error) {

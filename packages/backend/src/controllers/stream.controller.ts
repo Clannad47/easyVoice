@@ -7,6 +7,7 @@ import type { EdgeSchema, JsonSchema } from '../schema/generate'
 import { generateTTSStream, generateTTSStreamJson } from '../services/tts.stream.service'
 import { generateId, streamWithLimit } from '../utils'
 import { preprocessTextForTts } from '../services/textNormalize'
+import type { DialogueOutcome } from '../storage/dialogueTasks'
 function formatBody(body: EdgeSchema & { openaiBaseUrl?: string; openaiKey?: string; openaiModel?: string }) {
   const { text, pitch, voice, volume, rate, engine, useLLM } = body
   const positivePercent = (value: string | undefined) => {
@@ -58,7 +59,9 @@ export async function createTaskStream(req: Request, res: Response, next: NextFu
     next(error)
   }
 }
-export async function generateJson(req: Request, res: Response, next: NextFunction) {
+export async function generateJson(
+  req: Request, res: Response, next: NextFunction, onOutcome?: (outcome: DialogueOutcome) => void
+) {
   try {
     const { data }: JsonSchema = req.body
     logger.debug('generateJson with body:', data)
@@ -76,9 +79,14 @@ export async function generateJson(req: Request, res: Response, next: NextFuncti
     const segment: Segment = { id: generateId(`dialogue-${randomUUID()}`, spoken), text: spoken }
     task.context = { req, res, segment, body: req.body }
     logger.info(`Generated stream task ID: ${task.id}`)
-    generateTTSStreamJson(formatedBody, task)
+    const outcome = await generateTTSStreamJson(formatedBody, task, !!onOutcome)
+    onOutcome?.(outcome)
+    if (onOutcome && !res.writableEnded && !res.destroyed) {
+      if (outcome.status === 'failed') res.destroy(new Error(outcome.message))
+      else res.end()
+    }
   } catch (error) {
-    console.log(`createTaskStream error:`, error)
+    onOutcome?.({ status: 'failed', message: (error as Error).message })
     next(error)
   }
 }

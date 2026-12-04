@@ -3,7 +3,7 @@
   "version": "0.0.23",
   "private": true,
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "dev": "cross-env MODE=development pnpm -r --parallel dev",

@@ -26,6 +26,23 @@ const line = z.object({
   ...dialoguePerformance,
 })
 
+export const dialogueDraftSchema = z.object({
+  version: z.literal(1),
+  roles: z.array(role.extend({ name: z.string().max(40), voice: z.string() })).min(1),
+  lines: z.array(line.extend({ text: z.string() })).min(1),
+}).superRefine(({ roles, lines }, ctx) => {
+  const ids = new Set<string>()
+  roles.forEach(({ id }, index) => {
+    if (ids.has(id)) ctx.addIssue({ code: 'custom', path: ['roles', index, 'id'], message: '角色 ID 重复。' })
+    ids.add(id)
+  })
+  lines.forEach(({ roleId }, index) => {
+    if (!ids.has(roleId)) ctx.addIssue({ code: 'custom', path: ['lines', index, 'roleId'], message: '台词引用了不存在的角色。' })
+  })
+})
+
+export type DialogueDraft = z.infer<typeof dialogueDraftSchema>
+
 export const dialogueScriptSchema = z.object({
   version: z.literal(1),
   roles: z.array(role).min(1),

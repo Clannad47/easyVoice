@@ -127,13 +127,14 @@ export function streamToResponse(
   res: Response,
   inputStream: Readable | Stream,
   options: StreamOptions = {}
-): void {
+) {
   const {
     headers = {},
     onError = (err) => `Error occurred: ${err.message}`,
     onEnd,
     onClose,
     fileName,
+    endResponse = true,
   } = options
 
   const outputStream = new PassThrough()
@@ -238,12 +239,13 @@ export function streamToResponse(
     return
   }
   const streamer = inputStream.pipe(outputStream)
-  streamer.pipe(res)
+  streamer.pipe(res, { end: endResponse })
 
   if (fileName) {
     const streamFile = resolve(AUDIO_DIR, fileName)
     const localStream = createWriteStream(streamFile)
     streamer.pipe(localStream)
+    return localStream
   }
 }
 
@@ -253,6 +255,7 @@ interface StreamOptions {
   onEnd?: () => void
   onClose?: () => void
   fileName?: string
+  endResponse?: boolean
 }
 export function streamWithLimit(res: Response, filePath: string, bitrate = 128) {
   const byteRate = (bitrate * 1024) / 8 // kbps to bytes per second
