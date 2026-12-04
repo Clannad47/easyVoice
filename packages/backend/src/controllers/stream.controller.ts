@@ -1,14 +1,11 @@
 import path from 'path'
-import { randomUUID } from 'node:crypto'
 import { Request, Response, NextFunction } from 'express'
 import { logger } from '../utils/logger'
 import taskManager from '../utils/taskManager'
 import type { DialogueEngine } from '../schema/dialogue'
 import type { EdgeSchema, JsonSchema } from '../schema/generate'
-import { generateTTSStream, generateTTSStreamJson } from '../services/tts.stream.service'
-import { generateId, streamWithLimit } from '../utils'
-import { preprocessTextForTts } from '../services/textNormalize'
-import type { DialogueOutcome } from '../storage/dialogueTasks'
+import { generateTTSStream, renderDialogue } from '../services/tts.stream.service'
+import { streamWithLimit } from '../utils'
 function formatBody<Engine extends DialogueEngine>(body: Omit<EdgeSchema, 'engine'> & { engine?: Engine; openaiBaseUrl?: string; openaiKey?: string; openaiModel?: string }) {
   const { text, pitch, voice, volume, rate, engine, useLLM } = body
   const positivePercent = (value: string | undefined) => {
@@ -60,34 +57,14 @@ export async function createTaskStream(req: Request, res: Response, next: NextFu
     next(error)
   }
 }
-export async function generateJson(
-  req: Request, res: Response, next: NextFunction, onOutcome?: (outcome: DialogueOutcome) => void
-) {
+export async function generateJson(req: Request, res: Response, next: NextFunction) {
   try {
     const { data }: JsonSchema = req.body
-    logger.debug('generateJson with body:', data)
-    const formatedBody = data.map(({ emotion, pauseBeforeMs, pauseAfterMs, ...item }) => ({
-      ...formatBody({ ...item, voice: item.voice ?? '', useLLM: false }),
-      emotion,
-      pauseBeforeMs,
-      pauseAfterMs,
-    }))
-    const text = data.map((item) => item.text).join('')
-    const taskParams = { text, segments: data }
-    const task = taskManager.createTask(taskParams)
-
-    const spoken = preprocessTextForTts(text)
-    const segment: Segment = { id: generateId(`dialogue-${randomUUID()}`, spoken), text: spoken }
-    task.context = { req, res, segment, body: req.body }
-    logger.info(`Generated stream task ID: ${task.id}`)
-    const outcome = await generateTTSStreamJson(formatedBody, task, !!onOutcome)
-    onOutcome?.(outcome)
-    if (onOutcome && !res.writableEnded && !res.destroyed) {
-      if (outcome.status === 'failed') res.destroy(new Error(outcome.message))
-      else res.end()
+    const outcome = await renderDialogue(data, { res })
+    if (outcome.status === 'failed' && !res.headersSent && !res.destroyed) {
+      res.status(500).json({ code: 500, success: false, message: outcome.message })
     }
   } catch (error) {
-    onOutcome?.({ status: 'failed', message: (error as Error).message })
     next(error)
   }
 }

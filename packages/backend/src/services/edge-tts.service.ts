@@ -1,4 +1,5 @@
 import fs from 'fs/promises'
+import { Readable } from 'node:stream'
 import { EdgeSchema } from '../schema/generate'
 import { EdgeTTS } from '../lib/node-edge-tts/edge-tts-fixed'
 import { readSegmentSubtitle, writeSrt } from './subtitle.service'
@@ -14,7 +15,8 @@ export async function runEdgeTTS({
   output,
   outputType = 'file',
   subtitlePath,
-}: EdgeVoiceParams & { output: string; outputType?: string; subtitlePath?: string }) {
+  signal,
+}: EdgeVoiceParams & { output: string; outputType?: 'file' | 'stream' | 'buffer'; subtitlePath?: string; signal?: AbortSignal }) {
   const lang = /([a-zA-Z]{2,5}-[a-zA-Z]{2,5}\b)/.exec(voice)?.[1]
   const tts = new EdgeTTS({
     voice,
@@ -27,14 +29,14 @@ export async function runEdgeTTS({
     timeout: 30_000,
   })
   if (outputType === 'file') {
-    await tts.ttsPromise(text, { audioPath: output, outputType, subtitlePath })
+    await tts.ttsPromise(text, { audioPath: output, outputType, subtitlePath, signal })
     return {
       audio: output,
       srt: output.replace('.mp3', '.srt'),
       file: '',
     }
   }
-  return tts.ttsPromise(text, { audioPath: output, outputType: outputType as any, subtitlePath })
+  return tts.ttsPromise(text, { audioPath: output, outputType, subtitlePath, signal })
 }
 export const generateSingleVoice = async (
   params: EdgeVoiceParams & { output: string; subtitlePath?: string }
@@ -46,16 +48,18 @@ export const generateSingleVoice = async (
 export const generateSingleVoiceStream = async (
   params: EdgeVoiceParams & {
     output: string
-    outputType?: string
     subtitlePath?: string
+    signal?: AbortSignal
   }
 ) => {
-  return runEdgeTTS({ ...params, outputType: 'stream' })
+  const audio = await runEdgeTTS({ ...params, outputType: 'stream' })
+  if (!(audio instanceof Readable)) throw new Error('Edge TTS did not return an audio stream')
+  return audio
 }
 
 /** Whole segment in memory (used to retry mid-segment WebSocket drops safely). */
 export const generateSingleVoiceBuffer = async (
-  params: EdgeVoiceParams & { output: string; subtitlePath?: string }
+  params: EdgeVoiceParams & { output: string; subtitlePath?: string; signal?: AbortSignal }
 ): Promise<Buffer> => {
   const buf = await runEdgeTTS({ ...params, outputType: 'buffer' })
   if (!Buffer.isBuffer(buf) || !buf.length) throw new Error('Empty audio from Edge TTS')

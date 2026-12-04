@@ -9,7 +9,7 @@ export type DialogueTaskStatus = 'draft' | 'generating' | 'completed' | 'failed'
 export type DialogueOutcome = { status: 'completed'; file: string } | { status: 'failed' | 'cancelled'; message: string }
 
 export class DialogueTaskProblem extends Error {
-  constructor(readonly status: 404 | 409, message: string) { super(message) }
+  constructor(readonly status: 404 | 409 | 429, message: string) { super(message) }
 }
 
 interface TaskSummary {
@@ -49,7 +49,7 @@ export class DialogueTaskStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS dialogue_tasks_updated ON dialogue_tasks(updated_at DESC, id);
     `)
-    // Synthesis is request-bound; no job survives an owning server restart.
+    // The in-memory queue and active renderer do not survive an owning server restart.
     this.db.prepare(`UPDATE dialogue_tasks SET status = 'interrupted', run_id = NULL,
       message = '服务已重启，请重新生成。', updated_at = ? WHERE status = 'generating'`).run(now())
   }

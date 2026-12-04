@@ -33,7 +33,7 @@ it('persists draft content, rejects stale writes, and keeps the generated versio
   }
 })
 
-it('retains a saved task after reopening SQLite but marks an unfinished request interrupted', () => {
+it('retains a saved task after reopening SQLite but marks an unfinished job interrupted', () => {
   const dir = mkdtempSync(join(tmpdir(), 'easyvoice-dialogue-'))
   const path = join(dir, 'tasks.sqlite')
   let store = new DialogueTaskStore(path)
