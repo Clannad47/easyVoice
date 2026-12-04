@@ -31,6 +31,17 @@ describe('dialogue synthesis', () => {
     expect(segment).toEqual({ text: '我来了。', voice: a.voice, rate: '+0%', pitch: '+0Hz', volume: '+0%' })
   })
 
+  it('routes a Ming role locally without changing other roles or dropping pauses', () => {
+    const segments = buildDialogueSegments([{ ...a, voice: 'ming:灵小柔' }, b], [
+      { ...line, pauseSeconds: 0.5 },
+      { ...line, id: 4, roleId: 2, text: '等一下。' },
+    ])
+    expect(segments).toEqual([
+      { text: '我来了。[pause:500ms]', engine: 'ming', voice: '灵小柔', rate: '+0%', pitch: '+0Hz', volume: '+0%' },
+      { text: '等一下。', voice: b.voice, rate: '+0%', pitch: '+0Hz', volume: '-10%' },
+    ])
+  })
+
   it.each([-1, 30.001, NaN])('rejects a pause of %s seconds', (pauseSeconds) => {
     expect(() => buildDialogueSegments([a], [{ ...line, pauseSeconds }])).toThrow('0–30 秒')
   })

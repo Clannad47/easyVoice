@@ -6,7 +6,8 @@ import { logger } from '../utils/logger'
 import { openai, LlmRequestError } from '../utils/openai'
 import { parseLLMJsonContent, shouldRejectEnglishVoice } from '../utils/langGuard'
 import { normalizeLlmCasting } from '../llm/segmentSchema'
-import { MapLimitController } from '../controllers/concurrency.controller'
+import { MapLimitController, type TaskResult } from '../controllers/concurrency.controller'
+import type { EdgeSchema } from '../schema/generate'
 import type { SpeechUnit } from './textNormalize'
 
 export enum ErrorMessages {
@@ -25,6 +26,8 @@ export interface LlmConfig {
   apiKey?: string
   model?: string
 }
+
+export type SynthesisParams = Omit<Required<EdgeSchema>, 'engine'> & Pick<EdgeSchema, 'engine'> & { llm?: LlmConfig }
 
 export function isEnglishVoiceMismatch(lang: string, voice: string, text: string): boolean {
   return shouldRejectEnglishVoice(lang, voice, text)
@@ -81,6 +84,7 @@ export async function fetchLLMSegment(prompt: string, cfg?: LlmConfig): Promise<
 export interface CastSegment {
   text: string
   voice: string
+  engine?: SynthesisParams['engine']
   rate: string
   pitch: string
   volume: string
@@ -89,7 +93,7 @@ export interface CastSegment {
   silenceMs?: number
 }
 
-type Prosody = Pick<CastSegment, 'voice' | 'rate' | 'pitch' | 'volume'>
+type Prosody = Pick<CastSegment, 'voice' | 'rate' | 'pitch' | 'volume' | 'engine'>
 
 /** Speech plan → cast list with one voice (plain / json modes). */
 export function unitsToCast(units: SpeechUnit[], prosody: Prosody): CastSegment[] {
@@ -134,7 +138,7 @@ export function formatLlmSegments(
 export async function runConcurrentTasks<T>(
   tasks: (() => Promise<T>)[],
   limit: number
-): Promise<T[]> {
+): Promise<TaskResult<T>[]> {
   const controller = new MapLimitController(tasks, limit, () =>
     logger.info('All concurrent tasks completed')
   )

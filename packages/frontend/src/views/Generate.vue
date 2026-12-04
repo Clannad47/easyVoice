@@ -62,6 +62,7 @@
                   AI 推荐
                   <Sparkles class="sparkles-icon" :size="16" :stroke-width="1.75" />
                 </el-radio-button>
+              <el-radio-button label="ming">Ming 本地</el-radio-button>
             </el-radio-group>
           </div>
 
@@ -149,6 +150,34 @@
                 />
               </el-form-item>
             </el-form>
+          </div>
+
+          <div v-else-if="audioConfig.voiceMode === 'ming'" class="voice-selector">
+            <p class="hint">由 EasyVoice 后端调用本地 Ming，无需 API Key。字幕按段生成。</p>
+            <el-form label-position="top" size="default">
+              <el-form-item label="Ming 音色">
+                <el-select
+                  v-model="audioConfig.mingVoice"
+                  :loading="mingLoading"
+                  :disabled="!mingCatalog?.voices.length"
+                  placeholder="默认音色"
+                  filterable
+                  clearable
+                >
+                  <el-option
+                    v-for="voice in mingCatalog?.voices"
+                    :key="voice.id"
+                    :label="voice.name + ' · ' + voice.language"
+                    :value="voice.id"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-form>
+            <div v-if="mingError">
+              <p role="alert">{{ mingError }}</p>
+              <el-button class="ev-ghost" :loading="mingLoading" @click="loadMingVoices">重试</el-button>
+            </div>
+            <p v-else-if="mingCatalog" class="hint">默认音色：{{ mingCatalog.defaultVoice }}。不提供语速、音调和音量调节。</p>
           </div>
 
           <div v-else class="ai-settings">
@@ -296,6 +325,9 @@ import {
   type LlmServerConfig,
   createTaskStream,
   getLlmConfig,
+  getMingVoices,
+  type GenerateRequest,
+  type MingVoiceCatalog,
 } from '@/api/tts'
 
 const generationStore = useGenerationStore()
@@ -455,6 +487,32 @@ const serverLlm = ref<LlmServerConfig>({ available: false, model: '', host: '' }
 /** No key typed and the server has its own endpoint: use it (key stays on the server). */
 const usingServerLlm = computed(() => serverLlm.value.available && !audioConfig.openaiKey.trim())
 
+const mingCatalog = ref<MingVoiceCatalog>()
+const mingLoading = ref(false)
+const mingError = ref('')
+const canUseMing = computed(() => !!mingCatalog.value?.voices.length && !mingError.value)
+
+async function loadMingVoices() {
+  if (mingLoading.value) return
+  mingLoading.value = true
+  mingError.value = ''
+  try {
+    mingCatalog.value = await getMingVoices()
+    if (!mingCatalog.value.voices.length) throw new Error('Ming 未提供可选音色。')
+    if (!mingCatalog.value.voices.some((voice) => voice.id === audioConfig.mingVoice)) {
+      audioConfig.mingVoice = ''
+    }
+  } catch (err) {
+    mingError.value = err instanceof Error ? err.message : 'Ming 音色加载失败。'
+  } finally {
+    mingLoading.value = false
+  }
+}
+
+watch(() => audioConfig.voiceMode, (mode) => {
+  if (mode === 'ming' && !mingCatalog.value) void loadMingVoices()
+}, { immediate: true })
+
 const canGenerate = computed(() => {
   const { inputText, voiceMode, openaiBaseUrl, openaiKey, openaiModel, selectedVoice } = audioConfig
   if (!inputText.trim()) return false
@@ -462,6 +520,7 @@ const canGenerate = computed(() => {
   if (voiceMode === 'preset') {
     return !!selectedVoice
   }
+  if (voiceMode === 'ming') return canUseMing.value
   if (usingServerLlm.value) return true
   return !!(openaiBaseUrl && openaiKey && openaiModel)
 })
@@ -484,6 +543,7 @@ const progressText = (pct: number) => {
 
 const canPreview = computed(() => {
   const { voiceMode, selectedVoice } = audioConfig
+  if (voiceMode === 'ming') return canUseMing.value
   if (voiceMode === 'preset') {
     return !!selectedVoice
   } else {
@@ -607,10 +667,10 @@ const filterVoices = () => {
   }
 }
 
-const buildParams = (text: string) => {
+const buildParams = (text: string): GenerateRequest => {
   const { selectedVoice, rate, pitch, volume, openaiBaseUrl, openaiKey, openaiModel, voiceMode } =
     audioConfig
-  const params: any = {
+  const params: GenerateRequest = {
     text: text.trim(),
   }
 
@@ -619,6 +679,9 @@ const buildParams = (text: string) => {
     params.rate = `${rate > 0 ? '+' : ''}${rate}%`
     params.pitch = `${pitch > 0 ? '+' : ''}${pitch}Hz`
     params.volume = `${volume > 0 ? '+' : ''}${volume}%`
+  } else if (voiceMode === 'ming') {
+    params.engine = 'ming'
+    if (audioConfig.mingVoice) params.voice = audioConfig.mingVoice
   } else {
     params.useLLM = true
     if (usingServerLlm.value) {
@@ -768,7 +831,7 @@ const generateAudioTask = async () => {
     }
     const streamFileId = streamed.fileId
     showStreamButton.value = true
-    const progress = createStreamProgress(estimateSpeechSeconds(params.text, audioConfig.rate))
+    const progress = createStreamProgress(estimateSpeechSeconds(params.text, params.engine === 'ming' ? 0 : audioConfig.rate))
     const onProgress = () => {
       if (!run.isLive(runId)) return
       // exact decoded length streamed so far (MP3 frame count), not audio.duration (Infinity under MSE)
@@ -936,6 +999,9 @@ onMounted(async () => {
 
 .voice-mode-selector {
   margin-bottom: 1rem;
+}
+.voice-mode-selector :deep(.el-radio-group) {
+  gap: 0.35rem;
 }
 .voice-mode-selector :deep(.el-radio-button__inner) {
   border-radius: 8px !important;
