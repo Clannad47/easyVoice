@@ -8,5 +8,6 @@ services:
     environment:
       - DEBUG=true
       - OPENAI_BASE_URL=https://openrouter.ai/api/v1/
+      - AUDIO_CACHE_TTL_MS=${AUDIO_CACHE_TTL_MS:-}
     volumes:
       - ./audio:/app/audio

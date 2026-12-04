@@ -1,5 +1,5 @@
 import { logger } from '../utils/logger'
-import { AUDIO_CACHE_DIR } from '../config'
+import { AUDIO_CACHE_DIR, AUDIO_CACHE_TTL_MS } from '../config'
 import CacheService, { CacheOptions } from './cache.service'
 
 interface AudioData {
@@ -43,7 +43,7 @@ class AudioCacheService {
 
 const instance = new AudioCacheService({
   storageType: 'file',
-  ttl: 365 * 24 * 60 * 60 * 1e3,
+  ttl: AUDIO_CACHE_TTL_MS,
   storageOptions: { cacheDir: AUDIO_CACHE_DIR },
 })
 

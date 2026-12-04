@@ -13,6 +13,11 @@ export const config = {
 
 export const AUDIO_DIR = join(__dirname, '..', '..', 'audio')
 export const AUDIO_CACHE_DIR = join(AUDIO_DIR, '.cache')
+const audioCacheTtlMs = Number(process.env.AUDIO_CACHE_TTL_MS)
+export const AUDIO_CACHE_TTL_MS =
+  Number.isSafeInteger(audioCacheTtlMs) && audioCacheTtlMs > 0
+    ? audioCacheTtlMs
+    : 365 * 24 * 60 * 60 * 1000
 export const PUBLIC_DIR = join(__dirname, '..', '..', 'public')
 export const ALLOWED_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.srt'])
 
