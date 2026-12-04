@@ -92,6 +92,14 @@ pnpm start
 
 ## 高级
 
+### 本地 Ming 语音合成
+
+在同一台 Mac 上启动 [Ming TTS](https://github.com/sbusso/ming-tts-serve/blob/v0.2.0/API.md) 和 EasyVoice 后端，确认 Ming 的 `/health` 返回 `loaded: true`，并让 `ffmpeg` 位于 `PATH`（或设置 `FFMPEG_PATH`）。两者须能访问同一份 WAV 输出路径；通常直接运行原生后端，不使用 Docker。
+
+在「文本转语音」选 **Ming 本地**，或在「对话配音」为角色选标有 **Ming 本地** 的音色。音色由 Ming 的 `/voices` 提供，默认「灵小柔」，可用 `TTS_MING_VOICE` 修改；服务地址默认 `http://127.0.0.1:8765`，可用 `TTS_MING_BASE_URL` 修改。
+
+API 请求加上 `"engine":"ming"`，`voice` 填音色 ID（省略则使用默认音色）。`/generateJson` 按条目选引擎。Ming 不需要 API Key，与「AI 推荐」互斥；合成失败直接报错，不会把文本改发 Edge。EasyVoice 提供 MP3 和按段计时的 SRT；Ming 模式不提供语速、音调或音量调节。
+
 ### 插入停顿（静音）
 
 在文本里写停顿标记，会在该位置插入**真实静音**（不是用省略号凑），字幕时间轴会同步顺延，SRT 里也不会出现标记文字。单个停顿最长 30 秒。
@@ -130,9 +138,32 @@ curl -sS -o output.srt "http://localhost:3000/api/v1/tts/download/${ID%.mp3}.srt
 
 ### 角色自定义
 
-网页导航打开「对话配音」：先给角色选音色，再逐句选角色、填写台词、调整顺序。每句可设置 0–30 秒句后停顿，也可在台词中使用停顿标记。草稿保存在当前浏览器中，合成后可试听并下载 MP3 和 SRT。
+网页导航打开「对话配音」：给角色选音色，再逐句编排台词，设置句前、句后停顿和情绪。句内仍可用 `(((停顿2秒)))`。支持导入、导出同一份 JSON 台本。配置了 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME` 后，还可用「AI 编排台本」把原文发给服务器配置的 AI，检查并编辑生成的角色和台词后再合成。草稿保存在当前浏览器中，生成后可试听并下载 MP3 和 SRT。
 
-启动服务后尝试在命令行运行下述命令：
+#### JSON 台本（网页与 API 共用）
+
+可直接下载 [完整台本样例：末班列车](./examples/dialogue-performance.json)，导入网页「对话配音」，或作为 `POST /api/v1/tts/generateJson` 的请求体。下面是最小结构示例：
+
+```json
+{
+  "version": 1,
+  "roles": [
+    { "id": "narrator", "name": "旁白", "voice": "zh-CN-XiaoxiaoNeural" },
+    { "id": "guest", "name": "来客", "engine": "ming", "voice": "灵小柔" }
+  ],
+  "lines": [
+    { "roleId": "narrator", "text": "门外传来脚步声。", "pauseAfterMs": 500 },
+    { "roleId": "guest", "text": "你真的来了！", "emotion": "高兴", "pauseBeforeMs": 300 }
+  ]
+}
+```
+
+- `roles[].id` 唯一，`lines[].roleId` 必须引用已声明的角色。按 `lines` 顺序合成。角色的 `engine` 默认为 `edge`；可选 `rate`、`pitch`、`volume` 是 `-99`–`99` 的整数，仅 Edge 使用。
+- `pauseBeforeMs`、`pauseAfterMs` 分别在句前、句后插入 0–30000 毫秒的真实静音，省略则为 0；相邻的句后和句前停顿会累加。SRT 会同步顺延。
+  MP3 的实际静音精度为 24 毫秒，字幕按实际音频时长对齐。
+- `emotion` 仅用于支持 `EMOTION` 的 Ming 本地音色。同一音色可逐句切换情绪，省略则按原音色普通合成；`GET /api/v1/tts/mingVoices` 的 `data.emotions` 返回当前可选情绪。Edge 提交情绪会返回 400，不会静默忽略。
+- `POST /api/v1/tts/dialogue/validate` 接收台本，返回校验后的 `data`；`POST /api/v1/tts/dialogue/plan` 接收 `{"text":"原文"}`（最多 12000 字），返回同格式的台本 `data`，不自动合成。AI 编排使用服务器配置的凭据；公开部署应为此接口配置访问控制与限流。
+- `/generateJson` 仍兼容旧版 `{"data":[...]}`，其条目也可使用 `pauseBeforeMs`、`pauseAfterMs` 和 `emotion`。下面是旧格式示例：
 
 ```bash
 curl -X POST http://localhost:3000/api/v1/tts/generateJson \

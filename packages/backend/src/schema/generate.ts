@@ -2,6 +2,7 @@ import { config, DIRECT_GEN_LIMIT, LIMIT_TEXT_LENGTH, LIMIT_TEXT_LENGTH_ERROR_ME
 import { NextFunction, Response, Request } from 'express'
 import { z } from 'zod'
 import { logger } from '../utils/logger'
+import { dialogueEngine, dialoguePerformance, dialogueScriptSchema, scriptToSegments } from './dialogue'
 import {
   assertSafeOpenaiBaseUrlResolved,
   isOperatorBaseUrl,
@@ -12,17 +13,27 @@ import {
 
 export { sameBaseUrl }
 
+const synthesisEngine = dialogueEngine.optional()
+
 export const edgeSchema = z.object({
   text: z.string().trim().min(5, { message: '文本最少 5 字符！' }),
   voice: z.string().min(1),
+  engine: synthesisEngine,
   pitch: z.string().optional(),
   volume: z.string().optional(),
   rate: z.string().optional(),
   useLLM: z.boolean().default(false),
 })
 
+const mingSchema = edgeSchema.extend({
+  engine: z.literal('ming'),
+  voice: z.string().trim().min(1).optional(),
+  useLLM: z.literal(false).optional(),
+})
+
 export const llmSchema = z.object({
   text: z.string().trim().min(5, { message: '文本最少 5 字符！' }),
+  engine: z.literal('edge').optional(),
   openaiBaseUrl: z.preprocess(
     (val) => val ?? '',
     z.string().trim().url({ message: '请输入有效的 OpenAI API URL！' })
@@ -40,10 +51,18 @@ export const llmSchema = z.object({
 
 const dataItemSchema = z.object({
   text: z.string().min(1, '文本内容不能为空'),
-  voice: z.string().min(1, '语音类型不能为空'),
+  voice: z.string().trim().min(1, '语音类型不能为空').optional(),
+  engine: synthesisEngine,
   rate: z.string().default(''),
   pitch: z.string().default(''),
   volume: z.string().default(''),
+  ...dialoguePerformance,
+}).refine((item) => item.engine === 'ming' || item.voice, {
+  path: ['voice'],
+  message: '语音类型不能为空',
+}).refine((item) => !item.emotion || item.engine === 'ming', {
+  path: ['emotion'],
+  message: '只有 Ming 本地音色支持情绪。',
 })
 
 const jsonSchema = z.object({
@@ -122,7 +141,7 @@ export const validateEdge = (req: Request, res: Response, next: NextFunction) =>
     })
     return
   }
-  commonValidate(req, res, next, edgeSchema)
+  commonValidate(req, res, next, body.engine === 'ming' ? mingSchema : edgeSchema)
 }
 
 export const validateLLM = (req: Request, res: Response, next: NextFunction) => {
@@ -155,10 +174,13 @@ export const validateLLM = (req: Request, res: Response, next: NextFunction) => 
 }
 export const validateJson = (req: Request, res: Response, next: NextFunction) => {
   try {
-    jsonSchema.parse(req.body)
+    const payload = req.body
+    const body = payload?.version !== undefined || payload?.roles !== undefined || payload?.lines !== undefined
+      ? { data: scriptToSegments(dialogueScriptSchema.parse(payload)) }
+      : jsonSchema.parse(payload)
     if (LIMIT_TEXT_LENGTH) {
-      const allTxt = req.body.data.map((item: any) => item.text).join('')
-      if (allTxt?.length > LIMIT_TEXT_LENGTH) {
+      const length = body.data.reduce((sum, item) => sum + item.text.length, 0)
+      if (length > LIMIT_TEXT_LENGTH) {
         res.status(400).json({
           code: 400,
           message:
@@ -168,6 +190,7 @@ export const validateJson = (req: Request, res: Response, next: NextFunction) =>
         return
       }
     }
+    req.body = body
     next()
   } catch (error) {
     if (error instanceof z.ZodError) {

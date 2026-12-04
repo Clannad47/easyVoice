@@ -1,13 +1,11 @@
-interface Task {
-  (): Promise<any>
-}
+export type TaskResult<T> = { success: true; value: T } | { success: false; index: number; error: string }
 
-export class MapLimitController {
+export class MapLimitController<T> {
   private cancelled: boolean = false
-  private runningTasks: Set<Promise<any>> = new Set()
+  private runningTasks: Set<Promise<T>> = new Set()
 
   constructor(
-    private tasks: Task[],
+    private tasks: (() => Promise<T>)[],
     private concurrency: number = 3,
     private callback: () => void = () => {}
   ) {}
@@ -16,7 +14,7 @@ export class MapLimitController {
     this.cancelled = true
   }
 
-  run(): Promise<{ results: any[]; cancelled: boolean }> {
+  run(): Promise<{ results: TaskResult<T>[]; cancelled: boolean }> {
     if (!Array.isArray(this.tasks) || this.tasks.length === 0) {
       this.callback()
       return Promise.resolve({ results: [], cancelled: false })
@@ -28,7 +26,7 @@ export class MapLimitController {
     let running = 0
     let completed = 0
     let index = 0
-    const results: any[] = []
+    const results: TaskResult<T>[] = []
     const originalLength = this.tasks.length
 
     return new Promise((resolve) => {

@@ -7,7 +7,7 @@ import { ALLOWED_EXTENSIONS, AUDIO_DIR } from '../config'
 import { EdgeSchema } from '../schema/generate'
 import taskManager, { publicTask } from '../utils/taskManager'
 function formatBody(body: EdgeSchema & { openaiBaseUrl?: string; openaiKey?: string; openaiModel?: string }) {
-  const { text, pitch, voice, volume, rate, useLLM } = body
+  const { text, pitch, voice, volume, rate, engine, useLLM } = body
   const positivePercent = (value: string | undefined) => {
     if (value === '0%' || value === '0' || value === undefined) return '+0%'
     return value
@@ -19,6 +19,7 @@ function formatBody(body: EdgeSchema & { openaiBaseUrl?: string; openaiKey?: str
   return {
     text: text.trim(),
     pitch: positiveHz(pitch),
+    engine,
     voice: (voice || '').trim(),
     rate: positivePercent(rate),
     volume: positivePercent(volume),

@@ -11,7 +11,8 @@ import { logger } from '../utils/logger'
 import { getPrompt } from '../llm/prompt/generateSegment'
 import { ensureDir, generateId, getLangConfig, safeRunWithRetry } from '../utils'
 import { generateSingleVoice, generateSrt } from './edge-tts.service'
-import { EdgeSchema } from '../schema/generate'
+import { synthesizeMingSegment } from './ming-tts.service'
+import { mingTtsEngine } from '../tts/engines/mingTts'
 import audioCacheInstance from './audioCache.service'
 import taskManager, { Task } from '../utils/taskManager'
 import { planSpeech, preprocessTextForTts } from './textNormalize'
@@ -25,25 +26,26 @@ import {
   fetchLLMSegment,
   formatLlmSegments,
   isEnglishVoiceMismatch,
-  LlmConfig,
   publicLlmReason,
   runConcurrentTasks,
+  SynthesisParams,
   unitsToCast,
 } from './tts.shared'
 
 export { ErrorMessages }
 
-type TaskParams = Required<EdgeSchema> & { llm?: LlmConfig }
-
 /**
  * 生成文本转语音 (TTS) 的音频和字幕（非流式：/generate 与 /create）
  */
-export async function generateTTS(params: TaskParams, task?: Task): Promise<TTSResult> {
-  const { pitch, voice, rate, volume, useLLM } = params
+export async function generateTTS(params: SynthesisParams, task?: Task): Promise<TTSResult> {
+  const { pitch, rate, volume, useLLM } = params
+  const ming = params.engine === 'ming'
+  const voice = params.voice || (ming ? mingTtsEngine.defaultVoice : '')
   // `text` keeps pause markers (cache identity); `spoken` is it without markers
   const text = params.text
   const spoken = preprocessTextForTts(text)
-  const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume })
+  const engine = ming ? mingTtsEngine.name : undefined
+  const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine })
   if (!useLLM) {
     const cache = await audioCacheInstance.getAudio(cacheKey)
     if (cache) {
@@ -52,9 +54,9 @@ export async function generateTTS(params: TaskParams, task?: Task): Promise<TTSR
     }
   }
 
-  const segment: Segment = { id: generateId(`${useLLM ? 'aigen-' : voice}`, spoken), text: spoken }
-  const { lang, voiceList } = await getLangConfig(segment.text)
-  if (!useLLM && isEnglishVoiceMismatch(lang, voice, segment.text)) {
+  const segment: Segment = { id: generateId(ming ? 'ming' : useLLM ? 'aigen-' : voice, spoken), text: spoken }
+  const { lang, voiceList } = ming ? { lang: '', voiceList: [] } : await getLangConfig(segment.text)
+  if (!ming && !useLLM && isEnglishVoiceMismatch(lang, voice, segment.text)) {
     throw new Error(ErrorMessages.ENG_MODEL_INVALID_TEXT)
   }
 
@@ -83,14 +85,14 @@ export async function generateTTS(params: TaskParams, task?: Task): Promise<TTSR
       task?.updateProgress?.(task.id, Number((((i + 1) / units.length) * 50).toFixed(2)))
     }
   } else {
-    cast = unitsToCast(units, { voice, rate, pitch, volume })
+    cast = unitsToCast(units, { voice, rate, pitch, volume, engine })
   }
   if (!cast.length) throw new Error('Nothing to synthesize')
 
   const result =
     cast.length === 1 && !useLLM && !cast[0].silenceMs
       ? await buildSegment(segment, cast[0])
-      : await buildSegmentList(segment, cast, task, useLLM ? 50 : 0)
+      : await buildSegmentList(segment, cast, task, useLLM ? 50 : 0, ming)
   task?.updateProgress?.(task.id, 100)
   if (warning) result.warning = warning
 
@@ -98,7 +100,7 @@ export async function generateTTS(params: TaskParams, task?: Task): Promise<TTSR
   if (result.partial) {
     logger.warn(`Partial result detected, some splits generated audio failed!`)
   } else if (!useLLM) {
-    await audioCacheInstance.setAudio(cacheKey, { ...params, llm: undefined, ...result } as any)
+    await audioCacheInstance.setAudio(cacheKey, { text, voice, pitch, rate, volume, ...result })
   }
   return result
 }
@@ -106,17 +108,26 @@ export async function generateTTS(params: TaskParams, task?: Task): Promise<TTSR
 /** 单段：直接生成到最终文件，并在返回前写好 SRT（此前是 200ms 定时器，存在竞态）。 */
 async function buildSegment(segment: Segment, params: CastSegment): Promise<TTSResult> {
   const output = path.resolve(AUDIO_DIR, segment.id)
+  await synthesizeToFile(params, output)
+  await generateSrt(`${output}.json`, output.replace(/\.mp3$/, '.srt'))
+  return {
+    audio: `${STATIC_DOMAIN}/${segment.id}`,
+    srt: `${STATIC_DOMAIN}/${segment.id.replace(/\.mp3$/, '.srt')}`,
+  }
+}
+
+async function synthesizeToFile(params: CastSegment, output: string) {
+  if (params.engine === 'ming') {
+    const audio = await synthesizeMingSegment(params, `${output}.json`)
+    await fs.writeFile(output, audio)
+    return
+  }
   await safeRunWithRetry(() => generateSingleVoice({ ...params, output }), {
     retries: SEGMENT_MAX_RETRIES,
     baseDelayMs: SEGMENT_RETRY_BASE_DELAY_MS,
     onError: (err, attempt) =>
       logger.warn(`buildSegment failed (attempt ${attempt}/${SEGMENT_MAX_RETRIES}): ${(err as Error).message}`),
   })
-  await generateSrt(`${output}.json`, output.replace(/\.mp3$/, '.srt'))
-  return {
-    audio: `${STATIC_DOMAIN}/${segment.id}`,
-    srt: `${STATIC_DOMAIN}/${segment.id.replace(/\.mp3$/, '.srt')}`,
-  }
 }
 
 /**
@@ -127,7 +138,8 @@ async function buildSegmentList(
   segment: Segment,
   segments: CastSegment[],
   task?: Task,
-  progressBase = 0
+  progressBase = 0,
+  ming = false
 ): Promise<TTSResult> {
   if (!segments.length) throw new Error(`No segments found for task ${task?.id || 'unknown'}!`)
   const { id } = segment
@@ -138,7 +150,7 @@ async function buildSegmentList(
   const span = 100 - progressBase
 
   const tasks = segments.map((seg, index) => async () => {
-    const { text, pitch, voice, rate, volume } = seg
+    const { text, pitch, voice, rate, volume, engine } = seg
     if (seg.silenceMs) {
       const output = path.resolve(tmpDirPath, `${index + 1}_splits.mp3`)
       const { buffer, durationMs } = silentMp3(seg.silenceMs)
@@ -147,7 +159,8 @@ async function buildSegmentList(
       done++
       return output
     }
-    const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume })
+    const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine },
+      engine === 'ming' ? { prefix: 'ming-segment' } : undefined)
     const cache = await audioCacheInstance.getAudio(cacheKey)
     let audio: string
     if (cache?.audio && (await exists(cache.audio)) && (await exists(`${cache.audio}.json`))) {
@@ -155,30 +168,29 @@ async function buildSegmentList(
       audio = cache.audio
     } else {
       const output = path.resolve(tmpDirPath, `${index + 1}_splits.mp3`)
-      await safeRunWithRetry(() => generateSingleVoice({ text, pitch, voice, rate, volume, output }), {
-        retries: SEGMENT_MAX_RETRIES,
-        baseDelayMs: SEGMENT_RETRY_BASE_DELAY_MS,
-        onError: (err, attempt) =>
-          logger.warn(`Segment ${index + 1} failed (attempt ${attempt}/${SEGMENT_MAX_RETRIES}): ${(err as Error).message}`),
-      })
+      await synthesizeToFile(seg, output)
       audio = output
       await audioCacheInstance.setAudio(cacheKey, {
         text, pitch, voice, rate, volume, audio: output, srt: output.replace(/\.mp3$/, '.srt'),
-      } as any)
+      })
     }
     done++
     task?.updateProgress?.(task.id, Number((progressBase + (done / segments.length) * span).toFixed(2)))
     return audio
   })
 
-  const results = await runConcurrentTasks(tasks, EDGE_API_LIMIT)
   const ordered: string[] = []
   let partial = false
-  segments.forEach((_, i) => {
-    const r: any = (results as any[])[i]
-    if (r?.success && r.value) ordered.push(r.value)
-    else partial = true
-  })
+  if (ming) {
+    // The local model runs on one device. Stop on the first failure; no partial audio.
+    for (const synthesize of tasks) ordered.push(await synthesize())
+  } else {
+    const results = await runConcurrentTasks(tasks, EDGE_API_LIMIT)
+    for (const result of results) {
+      if (result?.success && result.value) ordered.push(result.value)
+      else partial = true
+    }
+  }
   if (!ordered.length) throw new Error(ErrorMessages.TTS_GENERATION_FAILED)
   if (partial) logger.warn(`Partial result: ${segments.length - ordered.length} segment(s) failed`)
 

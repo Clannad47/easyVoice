@@ -10,6 +10,7 @@ export interface AudioConfig {
   selectedLanguage: string;
   selectedGender: string;
   selectedVoice: string;
+  mingVoice: string;
   previewText: string;
   openaiBaseUrl: string;
   openaiKey: string;
@@ -28,6 +29,7 @@ const defaultConfig: AudioConfig = {
   selectedLanguage: 'zh-CN',
   selectedGender: 'All',
   selectedVoice: 'zh-CN-YunxiNeural',
+  mingVoice: '',
   previewText: '这是一段测试文本，用于试听语音效果。',
   openaiBaseUrl: '',
   openaiKey: '',
