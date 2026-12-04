@@ -3,6 +3,8 @@ import { EdgeSchema } from '../schema/generate'
 import { EdgeTTS } from '../lib/node-edge-tts/edge-tts-fixed'
 import { readSegmentSubtitle, writeSrt } from './subtitle.service'
 
+type EdgeVoiceParams = Pick<EdgeSchema, 'text' | 'voice' | 'pitch' | 'rate' | 'volume'>
+
 export async function runEdgeTTS({
   text,
   pitch,
@@ -12,7 +14,7 @@ export async function runEdgeTTS({
   output,
   outputType = 'file',
   subtitlePath,
-}: Omit<EdgeSchema, 'useLLM'> & { output: string; outputType?: string; subtitlePath?: string }) {
+}: EdgeVoiceParams & { output: string; outputType?: string; subtitlePath?: string }) {
   const lang = /([a-zA-Z]{2,5}-[a-zA-Z]{2,5}\b)/.exec(voice)?.[1]
   const tts = new EdgeTTS({
     voice,
@@ -35,14 +37,14 @@ export async function runEdgeTTS({
   return tts.ttsPromise(text, { audioPath: output, outputType: outputType as any, subtitlePath })
 }
 export const generateSingleVoice = async (
-  params: Omit<EdgeSchema, 'useLLM'> & { output: string; subtitlePath?: string }
+  params: EdgeVoiceParams & { output: string; subtitlePath?: string }
 ) => {
   // Retries are owned by callers (SEGMENT_MAX_RETRIES); nesting another retry loop here
   // used to multiply attempts (5 x N) and hide persistent failures for minutes.
   return (await runEdgeTTS({ ...params })) as TTSResult
 }
 export const generateSingleVoiceStream = async (
-  params: Omit<EdgeSchema, 'useLLM'> & {
+  params: EdgeVoiceParams & {
     output: string
     outputType?: string
     subtitlePath?: string
@@ -53,7 +55,7 @@ export const generateSingleVoiceStream = async (
 
 /** Whole segment in memory (used to retry mid-segment WebSocket drops safely). */
 export const generateSingleVoiceBuffer = async (
-  params: Omit<EdgeSchema, 'useLLM'> & { output: string; subtitlePath?: string }
+  params: EdgeVoiceParams & { output: string; subtitlePath?: string }
 ): Promise<Buffer> => {
   const buf = await runEdgeTTS({ ...params, outputType: 'buffer' })
   if (!Buffer.isBuffer(buf) || !buf.length) throw new Error('Empty audio from Edge TTS')

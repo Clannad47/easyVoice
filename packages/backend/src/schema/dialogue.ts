@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import { MAX_PAUSE_SECONDS, stripPauseMarkers } from '../services/textNormalize'
+import { MING_PROSODY_BOUNDS } from '../tts/mingProsody'
 
 export const dialogueEmotions = ['高兴', '悲伤', '愤怒', '恐惧', '厌恶', '惊讶', '中性'] as const
-export const dialogueEngine = z.enum(['edge', 'ming'])
+export const dialogueEngine = z.enum(['edge', 'ming', 'azure'])
+export type DialogueEngine = z.infer<typeof dialogueEngine>
 const pauseMs = z.number().int().min(0).max(MAX_PAUSE_SECONDS * 1000)
 export const dialoguePerformance = {
   emotion: z.enum(dialogueEmotions).optional(),
@@ -54,13 +56,16 @@ export const dialogueScriptSchema = z.object({
       ctx.addIssue({ code: 'custom', path: ['roles', i, 'id'], message: `角色 ID 重复：${entry.id}` })
     }
     roleById.set(entry.id, entry)
+    if (entry.engine === 'ming' && (entry.rate ?? 0) < MING_PROSODY_BOUNDS.rate.min) {
+      ctx.addIssue({ code: 'custom', path: ['roles', i, 'rate'], message: 'Ming 语速最低为 -75%。' })
+    }
   })
   lines.forEach((entry, i) => {
     const speaker = roleById.get(entry.roleId)
     if (!speaker) {
       ctx.addIssue({ code: 'custom', path: ['lines', i, 'roleId'], message: `第 ${i + 1} 句引用了不存在的角色。` })
-    } else if (entry.emotion && speaker.engine !== 'ming') {
-      ctx.addIssue({ code: 'custom', path: ['lines', i, 'emotion'], message: `第 ${i + 1} 句：只有 Ming 本地音色支持情绪。` })
+    } else if (entry.emotion && (!speaker.engine || speaker.engine === 'edge')) {
+      ctx.addIssue({ code: 'custom', path: ['lines', i, 'emotion'], message: `第 ${i + 1} 句：Edge 音色不支持情绪，请使用 Ming 或 Azure。` })
     }
     if (entry.text && !stripPauseMarkers(entry.text).trim()) {
       ctx.addIssue({ code: 'custom', path: ['lines', i, 'text'], message: `第 ${i + 1} 句不能只有停顿。` })

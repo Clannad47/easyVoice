@@ -7,6 +7,7 @@ import { openai, LlmRequestError } from '../utils/openai'
 import { parseLLMJsonContent, shouldRejectEnglishVoice } from '../utils/langGuard'
 import { normalizeLlmCasting } from '../llm/segmentSchema'
 import { MapLimitController, type TaskResult } from '../controllers/concurrency.controller'
+import type { DialogueEngine } from '../schema/dialogue'
 import type { EdgeSchema } from '../schema/generate'
 import type { SpeechUnit } from './textNormalize'
 
@@ -84,7 +85,7 @@ export async function fetchLLMSegment(prompt: string, cfg?: LlmConfig): Promise<
 export interface CastSegment {
   text: string
   voice: string
-  engine?: SynthesisParams['engine']
+  engine?: DialogueEngine
   emotion?: string
   rate: string
   pitch: string

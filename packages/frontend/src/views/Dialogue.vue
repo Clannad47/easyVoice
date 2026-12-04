@@ -62,7 +62,7 @@
           </div>
         </details>
 
-    <form @submit.prevent="generate">
+    <form novalidate @submit.prevent="generate">
       <div class="editor">
         <section class="panel" aria-labelledby="dialogue-roles">
           <div class="section-heading">
@@ -73,12 +73,16 @@
           </div>
           <p class="hint">修改角色音色或韵律，会应用到该角色的所有台词。</p>
           <div v-if="voiceError" class="voice-error">
-            <p role="alert">音色列表加载失败。</p>
+            <p role="alert">Microsoft Edge 音色列表加载失败。</p>
             <el-button native-type="button" @click="loadVoices">重试</el-button>
           </div>
           <div v-if="mingVoiceError" class="voice-error">
             <p role="alert">Ming 音色或情绪列表加载失败。</p>
             <el-button native-type="button" @click="loadVoices">重试</el-button>
+          </div>
+          <div v-if="azureVoiceError" class="voice-error">
+            <p role="alert">Microsoft Azure 音色目录暂不可用或尚未配置。</p>
+            <el-button native-type="button" @click="loadAzureVoices">重试</el-button>
           </div>
           <fieldset v-for="(role, index) in store.roles" :key="role.id" class="editor-row" :disabled="editorLocked">
             <legend>{{ role.name.trim() || `角色 ${index + 1}` }}</legend>
@@ -93,22 +97,31 @@
                 :model-value="voiceKey(role)"
                 :options="voiceOptions"
                 :loading="loadingVoices"
+                :aria-describedby="voiceProblems.has(role.id) ? `dialogue-voice-problem-${role.id}` : undefined"
                 :disabled="editorLocked || !voiceOptions.length"
                 filterable
                 placeholder="选择音色"
                 @update:model-value="selectVoice(role, $event)"
               />
             </div>
-            <p v-if="dialogueRoleEngine(role) === 'ming'" class="hint">Ming 本地音色不支持韵律调节。</p>
-            <details v-else>
+            <div v-if="voiceProblems.has(role.id)" class="setting-problem">
+              <p :id="`dialogue-voice-problem-${role.id}`" class="error" role="alert">{{ voiceProblems.get(role.id) }}</p>
+              <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="role.voice = ''">清除音色</el-button>
+            </div>
+            <details>
               <summary>语速、音调、音量</summary>
               <div class="prosody">
                 <label v-for="field in prosodyFields" :key="field.key">
                   {{ field.label }}
-                  <input v-model.number="role[field.key]" type="number" min="-99" max="99" step="1" />
+                  <input v-model.number="role[field.key]" type="number" :min="field.key === 'rate' ? dialogueRoleRateMin(role) : -99" max="99" step="1" />
                 </label>
               </div>
+              <p v-if="dialogueRoleEngine(role) === 'ming'" class="hint">Ming 在合成后调整语速、音调和音量，可与台词情绪同时使用。音调以 200 Hz 为参考。</p>
             </details>
+            <div v-if="mingRateTooLow(role)" class="setting-problem">
+              <p class="error" role="alert">已保留语速 {{ role.rate }}%；Ming 最低为 {{ MING_MIN_RATE }}%。请调整后再生成。</p>
+              <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="role.rate = undefined">重置语速</el-button>
+            </div>
             <div class="role-actions">
               <span class="hint" v-if="usedRoles.has(role.id)">使用中，改派或删除关联台词后可删除</span>
               <el-button
@@ -140,21 +153,18 @@
                   </option>
                 </select>
               </label>
-              <label v-if="mingLines.has(line.id)">
-                情绪（Ming）
-                <select v-model="line.emotion" :disabled="!mingCatalog?.emotions.length || emotionProblems.has(line.id)" :aria-describedby="emotionProblems.has(line.id) || !mingCatalog?.emotions.length ? `dialogue-emotion-${line.id}` : undefined">
-                  <option :value="undefined">默认（不指定）</option>
-                  <option v-if="line.emotion && !mingCatalog?.emotions.includes(line.emotion)" :value="line.emotion">{{ line.emotion }}</option>
-                  <option v-for="emotion in mingCatalog?.emotions" :key="emotion" :value="emotion">{{ emotion }}</option>
+              <label v-if="lineEmotion.get(line.id)?.options?.length">
+                情绪
+                <select v-model="line.emotion" :aria-describedby="lineEmotion.get(line.id)?.problem ? `dialogue-emotion-${line.id}` : undefined">
+                  <option :value="lineEmotion.get(line.id)?.neutral">默认（不指定）</option>
+                  <option v-if="lineEmotion.get(line.id)?.problem" :value="line.emotion" disabled>{{ line.emotion }}（不可用）</option>
+                  <option v-for="emotion in lineEmotion.get(line.id)?.options" :key="emotion" :value="emotion">{{ emotion }}</option>
                 </select>
               </label>
             </div>
-            <div v-if="emotionProblems.has(line.id)" class="emotion-problem">
-              <p :id="`dialogue-emotion-${line.id}`" class="error">{{ emotionProblems.get(line.id) }}</p>
-              <el-button class="ev-ghost" native-type="button" @click="line.emotion = undefined">重置情绪</el-button>
-            </div>
-            <div v-else-if="mingLines.has(line.id) && !mingCatalog?.emotions.length">
-              <p :id="`dialogue-emotion-${line.id}`" class="hint">没有可选的 Ming 情绪，可使用默认配音。</p>
+            <div v-if="lineEmotion.get(line.id)?.problem" class="setting-problem">
+              <p :id="`dialogue-emotion-${line.id}`" class="error" role="alert">{{ lineEmotion.get(line.id)?.problem }}</p>
+              <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="line.emotion = undefined">重置情绪</el-button>
             </div>
             <div class="line-controls">
               <label>
@@ -242,7 +252,7 @@
         <section v-if="validatedScript" class="import-preview" aria-label="台本预览">
           <h3>台本预览 · {{ validatedScript.roles.length }} 个角色 · {{ validatedScript.lines.length }} 句</h3>
           <ul class="preview-roles">
-            <li v-for="role in validatedScript.roles" :key="role.id">{{ role.name || '未命名角色' }} · {{ role.voice || '未选音色' }}</li>
+            <li v-for="role in validatedScript.roles" :key="role.id">{{ role.name || '未命名角色' }} · {{ role.voice || '未选音色' }} · {{ engineLabel[role.engine ?? 'edge'] }}</li>
           </ul>
           <ol class="preview-lines">
             <li v-for="(line, index) in validatedScript.lines.slice(0, 5)" :key="index">
@@ -270,12 +280,12 @@ import { ArrowDown, ArrowUp, FileUp, Plus } from 'lucide-vue-next'
 import DialogueTaskList from '@/components/DialogueTaskList.vue'
 import DialogueTaskNameDialog from '@/components/DialogueTaskNameDialog.vue'
 import {
-  downloadFile, generateDialogue, generateDialogueTask, getLlmConfig, getMingVoices, getVoiceList, planDialogue, validateDialogueScript,
-  type DialogueScript, type LlmServerConfig, type MingVoiceCatalog,
+  downloadFile, generateDialogue, generateDialogueTask, getAzureVoices, getLlmConfig, getMingVoices, getVoiceList, planDialogue, validateDialogueScript,
+  MING_MIN_RATE, type AzureVoice, type DialogueEngine, type DialogueScript, type LlmServerConfig, type MingVoiceCatalog, type Voice,
 } from '@/api/tts'
 import { useDialogueStore } from '@/stores/dialogue'
 import { taskStatusLabel, useDialogueTasks } from '@/stores/dialogueTasks'
-import { buildDialogueScript, dialogueRoleEngine, dialogueRoleVoice, type DialogueRole } from '@/utils/dialogue'
+import { buildDialogueScript, dialogueLineEmotion, dialogueRoleEngine, dialogueRoleRateMin, dialogueRoleVoice, type DialogueRole } from '@/utils/dialogue'
 import { friendlyVoiceName } from '@/utils/format'
 import { mapZHVoiceName } from '@/utils'
 
@@ -284,6 +294,10 @@ const prosodyFields = [
   { key: 'pitch', label: '音调（Hz）' },
   { key: 'volume', label: '音量（%）' },
 ] as const
+const engineLabel: Record<DialogueEngine, string> = { edge: 'Microsoft Edge', ming: 'Ming 本地', azure: 'Microsoft Azure' }
+
+type VoiceOption = { label: string; value: string; engine: DialogueEngine; voice: string; emotions?: string[]; disabled?: boolean }
+type LineEmotion = NonNullable<ReturnType<typeof dialogueLineEmotion>>
 
 const store = useDialogueStore()
 const {
@@ -298,38 +312,73 @@ async function openTask(id: string) {
   if (task.value?.id === id) taskHeading.value?.focus()
 }
 const usedRoles = computed(() => new Set(store.lines.map((line) => line.roleId)))
-const catalogOptions = shallowRef<{ label: string; value: string }[]>([])
+const edgeVoices = shallowRef<Voice[]>()
 const mingCatalog = shallowRef<MingVoiceCatalog>()
+const azureVoices = shallowRef<AzureVoice[]>()
+const loadingAzureVoices = ref(false)
 const voiceKey = (role: DialogueRole) => role.voice ? `${dialogueRoleEngine(role) ?? 'edge'}:${dialogueRoleVoice(role)}` : ''
+const catalogOptions = computed(() => {
+  const options = new Map<string, VoiceOption>()
+  function add(engine: DialogueEngine, voice: string, name: string, emotions?: string[]) {
+    const value = `${engine}:${voice}`
+    options.set(value, { value, label: `${engineLabel[engine]} · ${name}`, engine, voice, emotions })
+  }
+  for (const { Name, Gender } of edgeVoices.value ?? []) {
+    add('edge', Name, `${friendlyVoiceName(Name, Gender, mapZHVoiceName(Name))} · ${Name}`)
+  }
+  const ming = mingCatalog.value
+  if (ming) for (const { id, name } of ming.voices) add('ming', id, name, ming.emotions)
+  for (const { id, name, language, emotions } of azureVoices.value ?? []) {
+    add('azure', id, `${name} · ${id} · ${language}`, emotions.filter((emotion) => emotion !== '中性'))
+  }
+  return options
+})
 const voiceOptions = computed(() => {
-  const options = new Map(catalogOptions.value.map((option) => [option.value, option]))
+  const options = Array.from(catalogOptions.value.values())
+  const retained = new Set<string>()
   for (const role of store.roles) {
     const value = voiceKey(role)
-    if (value && !options.has(value)) {
-      options.set(value, { value, label: `${dialogueRoleVoice(role)} · 当前音色` })
+    if (value && !catalogOptions.value.has(value) && !retained.has(value)) {
+      const engine = dialogueRoleEngine(role) ?? 'edge'
+      const voice = dialogueRoleVoice(role)
+      retained.add(value)
+      options.push({ value, engine, voice, label: `${engineLabel[engine]} · ${voice}（已保留）`, disabled: true })
     }
   }
-  return Array.from(options.values())
+  return options
 })
-const mingVoiceError = computed(() => !loadingVoices.value && !mingCatalog.value && store.roles.some((role) => dialogueRoleEngine(role) === 'ming'))
-const mingLines = computed(() => {
-  const mingRoles = new Set(store.roles.filter((role) => dialogueRoleEngine(role) === 'ming').map((role) => role.id))
-  return new Set(store.lines.filter((line) => mingRoles.has(line.roleId)).map((line) => line.id))
-})
-const emotionProblems = computed(() => {
-  const problems = new Map<number, string>()
-  for (const line of store.lines) {
-    if (!line.emotion) continue
-    if (!mingLines.value.has(line.id)) {
-      problems.set(line.id, '当前音色不支持已选情绪。请重置情绪或改用 Ming 音色。')
-    } else if (mingCatalog.value && !mingCatalog.value.emotions.includes(line.emotion)) {
-      problems.set(line.id, `当前 Ming 情绪列表不支持「${line.emotion}」。请重置后再选择。`)
+const usesEngine = (engine: DialogueEngine) => store.roles.some((role) => role.voice && dialogueRoleEngine(role) === engine)
+const mingVoiceError = computed(() => !loadingVoices.value && !mingCatalog.value && usesEngine('ming'))
+const azureVoiceError = computed(() => !loadingAzureVoices.value && !azureVoices.value?.length && usesEngine('azure'))
+const voiceProblems = computed(() => {
+  const problems = new Map<DialogueRole['id'], string>()
+  for (const role of store.roles) {
+    if (!role.voice || catalogOptions.value.has(voiceKey(role))) continue
+    const engine = dialogueRoleEngine(role) ?? 'edge'
+    const voice = dialogueRoleVoice(role)
+    if (engine === 'azure' && loadingAzureVoices.value) {
+      problems.set(role.id, `正在加载 Microsoft Azure 音色目录，已保留「${voice}」。`)
+    } else if (engine === 'azure' || (engine === 'ming' && !loadingVoices.value) || (engine === 'edge' && edgeVoices.value?.length)) {
+      problems.set(role.id, `${engineLabel[engine]} 音色「${voice}」当前不可用，设置已保留。请重试或更换音色。`)
     }
   }
   return problems
 })
+const lineEmotion = computed(() => {
+  const roles = new Map(store.roles.map((role) => [role.id, role]))
+  const settings = new Map<number, LineEmotion>()
+  for (const line of store.lines) {
+    const role = roles.get(line.roleId)
+    if (!role) continue
+    const options = catalogOptions.value.get(voiceKey(role))?.emotions
+    const emotion = dialogueLineEmotion(dialogueRoleEngine(role), line.emotion, options)
+    if (emotion) settings.set(line.id, emotion)
+  }
+  return settings
+})
+const mingRateTooLow = (role: DialogueRole) => dialogueRoleEngine(role) === 'ming' && typeof role.rate === 'number' && role.rate < MING_MIN_RATE
 const loadingVoices = ref(false)
-const voiceError = ref(false)
+const voiceError = computed(() => !loadingVoices.value && !edgeVoices.value?.length)
 const busy = ref(false)
 const status = ref('')
 const error = ref('')
@@ -367,26 +416,28 @@ watch(() => task.value?.id, () => {
 
 async function loadVoices() {
   loadingVoices.value = true
-  voiceError.value = false
   const [edge, ming] = await Promise.allSettled([getVoiceList(), getMingVoices()])
-  const edgeOptions = (edge.status === 'fulfilled' ? edge.value.data ?? [] : []).map(({ Name, Gender }) => ({
-    value: `edge:${Name}`,
-    label: `${friendlyVoiceName(Name, Gender, mapZHVoiceName(Name))} · ${Name}`,
-  }))
+  edgeVoices.value = edge.status === 'fulfilled' ? edge.value.data : undefined
   mingCatalog.value = ming.status === 'fulfilled' ? ming.value : undefined
-  const mingOptions = (mingCatalog.value?.voices ?? []).map(({ id, name }) => ({
-    value: `ming:${id}`,
-    label: `${name} · Ming 本地`,
-  }))
-  catalogOptions.value = [...edgeOptions, ...mingOptions]
-  voiceError.value = !edgeOptions.length
   loadingVoices.value = false
 }
 
+async function loadAzureVoices() {
+  loadingAzureVoices.value = true
+  try {
+    azureVoices.value = await getAzureVoices()
+  } catch {
+    azureVoices.value = undefined
+  } finally {
+    loadingAzureVoices.value = false
+  }
+}
+
 function selectVoice(role: DialogueRole, choice: string) {
-  const separator = choice.indexOf(':')
-  role.engine = choice.startsWith('ming:') ? 'ming' : 'edge'
-  role.voice = choice.slice(separator + 1)
+  const option = catalogOptions.value.get(choice)
+  if (!option) return
+  role.engine = option.engine
+  role.voice = option.voice
 }
 
 async function loadAiConfig() {
@@ -400,8 +451,12 @@ async function loadAiConfig() {
 }
 
 function currentScript() {
-  const invalidLine = store.lines.findIndex((line) => emotionProblems.value.has(line.id))
-  if (invalidLine !== -1) throw new Error(`请检查第 ${invalidLine + 1} 句的情绪。`)
+  for (const [index, role] of store.roles.entries()) {
+    const problem = voiceProblems.value.get(role.id)
+    if (problem) throw new Error(`角色「${role.name.trim() || `角色 ${index + 1}`}」：${problem}`)
+  }
+  const invalidLine = store.lines.findIndex((line) => lineEmotion.value.get(line.id)?.problem)
+  if (invalidLine !== -1) throw new Error(`第 ${invalidLine + 1} 句：${lineEmotion.value.get(store.lines[invalidLine].id)?.problem}`)
   return buildDialogueScript(store.roles, store.lines)
 }
 
@@ -590,10 +645,6 @@ function cancel() {
 
 async function generate() {
   if (scriptBusy.value) return
-  if (!task.value && !tasksUnavailable.value) {
-    openNameDialog('draft')
-    return
-  }
   error.value = ''
   status.value = ''
   let script: DialogueScript
@@ -601,6 +652,10 @@ async function generate() {
     script = currentScript()
   } catch (err) {
     error.value = (err as Error).message
+    return
+  }
+  if (!task.value && !tasksUnavailable.value) {
+    openNameDialog('draft')
     return
   }
 
@@ -651,6 +706,7 @@ function handleSaveShortcut(event: KeyboardEvent) {
 
 onMounted(() => {
   void loadVoices()
+  void loadAzureVoices()
   void loadAiConfig()
   window.addEventListener('keydown', handleSaveShortcut)
 })
@@ -707,7 +763,7 @@ p { margin: 0; }
 .preview-lines { display: grid; gap: 8px; margin: 0 0 12px; padding-inline-start: 24px; }
 .preview-lines .hint { display: block; }
 .import-preview .output-actions { margin-top: 12px; }
-.emotion-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.setting-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .section-heading, .role-actions, .line-actions, .output-actions, .voice-error {
   display: flex;
   align-items: center;

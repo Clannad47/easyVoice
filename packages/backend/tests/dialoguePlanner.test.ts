@@ -1,4 +1,5 @@
 import { planDialogue } from '../src/services/dialogue.service'
+import { azureTtsEngine } from '../src/tts/engines/azureTts'
 import { mingTtsEngine } from '../src/tts/engines/mingTts'
 import { openai } from '../src/utils/openai'
 
@@ -34,5 +35,16 @@ test('rejects invented voices and unavailable emotions instead of changing the p
   chat.mockResolvedValueOnce(answer({ ...script, roles: [{ ...script.roles[0], voice: '不存在' }] }))
   await expect(planDialogue(text)).rejects.toThrow('未提供的音色')
   chat.mockResolvedValueOnce(answer({ ...script, lines: [{ ...script.lines[0], emotion: '悲伤' }] }))
+  await expect(planDialogue(text)).rejects.toThrow('不支持的情绪')
+})
+
+test('AI may use Azure emotion only when selected voice advertises it', async () => {
+  const voice = 'zh-CN-XiaoxiaoNeural'
+  jest.spyOn(azureTtsEngine, 'configured', 'get').mockReturnValue(true)
+  jest.spyOn(azureTtsEngine, 'getVoices').mockResolvedValue([{ id: voice, name: '晓晓', language: 'zh-CN', emotions: ['惊讶'] }])
+  const azure = { ...script, roles: [{ ...script.roles[0], engine: 'azure', voice }], lines: [{ ...script.lines[0], emotion: '惊讶' }] }
+  const chat = jest.spyOn(openai, 'createChatCompletion').mockResolvedValueOnce(answer(azure))
+  await expect(planDialogue(text)).resolves.toEqual(azure)
+  chat.mockResolvedValueOnce(answer({ ...azure, lines: script.lines }))
   await expect(planDialogue(text)).rejects.toThrow('不支持的情绪')
 })

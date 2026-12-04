@@ -27,17 +27,7 @@ export async function readJson<T>(path: string): Promise<T> {
   }
 }
 export async function ensureDir(path: string) {
-  try {
-    await fs.access(path)
-    console.log(`dir exists: ${path}`)
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      await fs.mkdir(path, { recursive: true })
-      console.log(`create dir succed: ${path}`)
-    } else {
-      throw error
-    }
-  }
+  await fs.mkdir(path, { recursive: true })
 }
 export async function safeRunWithRetry<T>(
   fn: () => Promise<T>,
