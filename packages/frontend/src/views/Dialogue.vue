@@ -208,14 +208,21 @@
         <div class="section-heading">
           <h2 id="dialogue-output">音频输出</h2>
           <div class="output-actions">
-            <el-button type="primary" native-type="submit" :loading="busy" :disabled="scriptBusy || task?.status === 'generating' || taskConflict">生成对话</el-button>
-            <el-button v-if="busy" class="ev-ghost" native-type="button" @click="cancel">取消生成</el-button>
+            <el-button
+              type="primary" native-type="submit" :loading="generationAction === 'submit' || fallbackBusy"
+              :disabled="scriptBusy || task?.status === 'generating' || taskConflict"
+            >{{ !task && tasksUnavailable ? '直接生成对话' : '生成对话' }}</el-button>
+            <el-button
+              v-if="task?.status === 'generating'" class="ev-ghost" native-type="button"
+              :loading="generationAction === 'cancel'" :disabled="scriptBusy || cancellationRequested" @click="cancelBackground"
+            >取消生成</el-button>
+            <el-button v-else-if="fallbackBusy" class="ev-ghost" native-type="button" @click="cancelFallback">取消生成</el-button>
           </div>
         </div>
-        <p v-if="status" class="hint" role="status">{{ status }}</p>
+        <p v-if="outputStatus" class="hint" role="status">{{ outputStatus }}</p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <p v-else-if="!result && !busy" class="hint">编辑完台词后，点击生成对话。生成后的音频和字幕会显示在这里。</p>
-        <p v-if="task?.message && !busy" class="hint" role="status">{{ task.message }}</p>
+        <p v-else-if="!result && !outputStatus && !task?.message" class="hint">生成后的音频和字幕会显示在这里。</p>
+        <p v-if="task?.message" class="hint" role="status">{{ task.message }}</p>
         <div v-if="result" class="result">
           <p class="hint">最近一次生成的对话<span v-if="task && (task.generatedRevision !== task.revision || taskDirty)"> · 台本已更新，此音频对应旧版本</span></p>
           <audio :key="result.url" :src="result.url" controls preload="metadata" aria-label="试听对话" />
@@ -224,7 +231,7 @@
             <a class="download" :href="downloadFile(result.file.replace(/\.mp3$/i, '.srt'))">下载 SRT</a>
           </div>
         </div>
-        <p class="hint">{{ task ? '保存台本可保留修改，生成前也会保存。' : '未保存为任务的草稿仅保存在当前浏览器。' }}</p>
+        <p class="hint">{{ task ? '系统会先保存台本，再提交后台生成。' : tasksUnavailable ? '当前部署不支持后台任务；请保持页面打开，直到直接生成完成。' : '将草稿存为任务后，即可提交后台生成。' }}</p>
       </section>
     </form>
       </section>
@@ -280,7 +287,7 @@ import { ArrowDown, ArrowUp, FileUp, Plus } from 'lucide-vue-next'
 import DialogueTaskList from '@/components/DialogueTaskList.vue'
 import DialogueTaskNameDialog from '@/components/DialogueTaskNameDialog.vue'
 import {
-  downloadFile, generateDialogue, generateDialogueTask, getAzureVoices, getLlmConfig, getMingVoices, getVoiceList, planDialogue, validateDialogueScript,
+  downloadFile, generateDialogue, getAzureVoices, getLlmConfig, getMingVoices, getVoiceList, planDialogue, validateDialogueScript,
   MING_MIN_RATE, type AzureVoice, type DialogueEngine, type DialogueScript, type LlmServerConfig, type MingVoiceCatalog, type Voice,
 } from '@/api/tts'
 import { useDialogueStore } from '@/stores/dialogue'
@@ -303,12 +310,13 @@ const store = useDialogueStore()
 const {
   task, tasks, draft, pending: taskPending, dirty: taskDirty, conflict: taskConflict,
   problem: taskProblem, notice: taskNotice, load: loadTasks, create: createTask, save: saveTask,
-  reload: reloadTask, refreshCurrent: refreshTask, unavailable: tasksUnavailable,
+  reload: reloadTask, submit: submitGeneration, cancel: cancelGeneration, generationAction, cancellationRequested,
+  unavailable: tasksUnavailable,
 } = useDialogueTasks()
 
 async function openTask(id: string) {
   if (id === task.value?.id) return
-  await loadTasks(id, true)
+  await loadTasks(id)
   if (task.value?.id === id) taskHeading.value?.focus()
 }
 const usedRoles = computed(() => new Set(store.lines.map((line) => line.roleId)))
@@ -379,14 +387,25 @@ const lineEmotion = computed(() => {
 const mingRateTooLow = (role: DialogueRole) => dialogueRoleEngine(role) === 'ming' && typeof role.rate === 'number' && role.rate < MING_MIN_RATE
 const loadingVoices = ref(false)
 const voiceError = computed(() => !loadingVoices.value && !edgeVoices.value?.length)
-const busy = ref(false)
-const status = ref('')
+const fallbackBusy = ref(false)
+const fallbackStatus = ref('')
+const outputStatus = computed(() => {
+  if (generationAction.value === 'submit') return '正在提交后台生成…'
+  if (generationAction.value === 'cancel') return '正在请求取消…'
+  if (task.value?.status === 'generating') {
+    return cancellationRequested.value
+      ? '已请求取消，正在等待任务结束。'
+      : '任务已提交，正在等待或生成。你可以切换台本或离开页面，任务会在后台继续。'
+  }
+  if (task.value?.status === 'completed') return '对话已生成，可试听或下载。'
+  return task.value ? '' : fallbackStatus.value
+})
 const error = ref('')
 const localResult = shallowRef<{ file: string; url: string }>()
 const result = computed(() => task.value
   ? task.value.file ? { file: task.value.file, url: downloadFile(task.value.file) } : undefined
   : localResult.value)
-let active: AbortController | undefined
+let fallbackRun: AbortController | undefined
 const aiConfig = shallowRef<LlmServerConfig>()
 const aiConfigState = ref<'loading' | 'ready' | 'error'>('loading')
 const sourceText = ref('')
@@ -397,8 +416,8 @@ const aiScriptError = ref('')
 const exportError = ref('')
 type ScriptAction = 'export' | 'file' | 'plan' | 'validate' | 'replace'
 const scriptAction = ref<ScriptAction>()
-const scriptBusy = computed(() => busy.value || !!scriptAction.value || taskPending.value)
-const editorLocked = computed(() => taskPending.value || busy.value || scriptAction.value === 'replace')
+const scriptBusy = computed(() => fallbackBusy.value || !!generationAction.value || !!scriptAction.value || taskPending.value)
+const editorLocked = computed(() => taskPending.value || fallbackBusy.value || generationAction.value === 'submit' || scriptAction.value === 'replace')
 const importVisible = ref(false)
 const validatedScript = shallowRef<DialogueScript>()
 const previewNames = computed(() => new Map(validatedScript.value?.roles.map(({ id, name }) => [id, name])))
@@ -410,7 +429,7 @@ const taskHeading = ref<HTMLHeadingElement>()
 const rolesHeading = ref<HTMLHeadingElement>()
 let activeScript: AbortController | undefined
 watch(() => task.value?.id, () => {
-  status.value = ''
+  fallbackStatus.value = ''
   error.value = ''
 })
 
@@ -611,7 +630,7 @@ function replaceFromPreview() {
     }
     if (signal.aborted) return
     store.replaceDraft(script)
-    status.value = ''
+    fallbackStatus.value = ''
     error.value = ''
     importVisible.value = false
     await nextTick()
@@ -635,18 +654,27 @@ function exportScript() {
   })
 }
 
-function cancel() {
-  active?.abort()
-  active = undefined
-  busy.value = false
-  status.value = '已取消生成。'
-  void refreshTask()
+async function cancelBackground() {
+  if (scriptBusy.value) return
+  error.value = ''
+  try {
+    await cancelGeneration()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '无法取消对话生成，请重试。'
+  }
+}
+
+function cancelFallback() {
+  fallbackRun?.abort()
+  fallbackRun = undefined
+  fallbackBusy.value = false
+  fallbackStatus.value = '已取消生成。'
 }
 
 async function generate() {
-  if (scriptBusy.value) return
+  if (scriptBusy.value || task.value?.status === 'generating' || taskConflict.value) return
   error.value = ''
-  status.value = ''
+  fallbackStatus.value = ''
   let script: DialogueScript
   try {
     script = currentScript()
@@ -654,44 +682,37 @@ async function generate() {
     error.value = (err as Error).message
     return
   }
-  if (!task.value && !tasksUnavailable.value) {
+  if (task.value) {
+    try {
+      await submitGeneration()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : '无法提交对话生成，请重试。'
+    }
+    return
+  }
+  if (!tasksUnavailable.value) {
     openNameDialog('draft')
     return
   }
 
   const run = new AbortController()
-  active = run
-  busy.value = true
-  status.value = '正在合成对话，完成后即可试听。'
+  fallbackRun = run
+  fallbackBusy.value = true
+  fallbackStatus.value = '正在直接合成对话，请勿关闭页面。'
   try {
-    if (tasksUnavailable.value && !task.value) {
-      const { audio, file } = await generateDialogue(script, run.signal)
-      if (active !== run) return
-      if (localResult.value) URL.revokeObjectURL(localResult.value.url)
-      localResult.value = { file, url: URL.createObjectURL(audio) }
-      status.value = '对话已生成。'
-      return
-    }
-    const saved = await saveTask()
-    if (!saved || active !== run) {
-      if (active === run) status.value = ''
-      return
-    }
-    await generateDialogueTask(saved.id, saved.revision, run.signal)
-    if (active !== run) return
-    await refreshTask(true)
-    if (active !== run) return
-    if (task.value?.status !== 'completed') throw new Error(task.value?.message || '无法确认生成已完成，请刷新任务。')
-    status.value = '对话已生成。'
+    const { audio, file } = await generateDialogue(script, run.signal)
+    if (fallbackRun !== run) return
+    if (localResult.value) URL.revokeObjectURL(localResult.value.url)
+    localResult.value = { file, url: URL.createObjectURL(audio) }
+    fallbackStatus.value = '对话已生成。'
   } catch (err) {
-    if (active !== run) return
-    status.value = ''
-    void refreshTask()
+    if (fallbackRun !== run) return
+    fallbackStatus.value = ''
     error.value = err instanceof Error ? err.message : '生成失败，请重试。'
   } finally {
-    if (active === run) {
-      active = undefined
-      busy.value = false
+    if (fallbackRun === run) {
+      fallbackRun = undefined
+      fallbackBusy.value = false
     }
   }
 }
@@ -711,8 +732,8 @@ onMounted(() => {
   window.addEventListener('keydown', handleSaveShortcut)
 })
 onBeforeUnmount(() => {
-  active?.abort()
-  active = undefined
+  fallbackRun?.abort()
+  fallbackRun = undefined
   activeScript?.abort()
   window.removeEventListener('keydown', handleSaveShortcut)
   if (localResult.value) URL.revokeObjectURL(localResult.value.url)

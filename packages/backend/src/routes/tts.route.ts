@@ -88,10 +88,7 @@ router.get('/download/:file', downloadAudio)
 router.post('/create', pickSchema, createTask)
 router.post('/createStream', pickSchema, createTaskStream)
 router.post('/generate', pickSchema, generateAudio)
-router.post('/generateJson', validateJson, (req, res, next) => {
-  // Express treats a four-argument function as error middleware.
-  void generateJson(req, res, next)
-})
+router.post('/generateJson', validateJson, generateJson)
 router.post('/dialogue/validate', validateScript)
 router.post('/dialogue/plan', planScript)
 router.use('/dialogue/tasks', dialogueTaskRoutes)

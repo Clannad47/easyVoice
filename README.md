@@ -146,9 +146,9 @@ curl -sS -o output.srt "http://localhost:3000/api/v1/tts/download/${ID%.mp3}.srt
 
 网页导航打开「对话配音」：新建时为台本命名，从任务列表搜索、打开或重命名任务。可上传或粘贴 JSON，先预览角色和台词，再导入为新任务，或确认替换当前编辑区后保存。导出时使用任务名称作为文件名。已有浏览器草稿也可保存为任务。配置服务器 AI 后，可从原文生成待确认的台本预览。
 
-任务保存在本机 SQLite（默认 `audio/.dialogue/tasks.sqlite`，可用 `DIALOGUE_DB_PATH` 修改）。刷新或重启后可再次打开任务，查看最近的生成状态和 MP3/SRT。保存只更新台本；旧音频仍可试听并标记为旧版本。生成与请求绑定，服务重启时未完成的生成会标为中断，不会自动续跑。
+任务保存在本机 SQLite（默认 `audio/.dialogue/tasks.sqlite`，可用 `DIALOGUE_DB_PATH` 修改）。提交生成后可立即新建、切换或编辑台本，刷新和离开网页不会取消。任务列表显示后台生成状态；完成后打开原任务可试听并下载 MP3/SRT。合成使用提交时的版本，旧音频仍可试听并标记为旧版本。服务重启时未完成的生成会标为中断，不会自动续跑。
 
-本地 Agent 可使用 `/api/v1/tts/dialogue/tasks`：`GET` 列出任务，`POST` 用 `{title, script}` 创建，`GET /:id` 读取，`PUT /:id` 用 `{revision, title, script}` 保存，`POST /:id/generate` 用 `{revision}` 合成已保存版本。版本过期会返回 `409`。`script` 使用下文 v1 格式；保存草稿时可留空台词和音色，生成时才做完整校验。
+本地 Agent 可使用 `/api/v1/tts/dialogue/tasks`：`GET` 列出任务，`POST` 用 `{title, script}` 创建，`GET /:id` 读取，`PUT /:id` 用 `{revision, title, script}` 保存。`POST /:id/generate` 用 `{revision}` 提交已保存版本，返回 `202` 和任务 JSON，不返回音频流；轮询 `GET /:id`，完成后用返回的 `file` 下载。`POST /:id/cancel` 请求取消。后台任务依次处理；版本过期或同一任务还在生成时，重复生成返回 `409`。保存草稿时可留空台词和音色，生成时才做完整校验。
 
 任务 API 默认只允许本机访问；已有远程对话合成仍可使用，但不保存为任务。如果要在远程部署启用台本任务，先通过反向代理对站点及 API 鉴权，再设置 `DIALOGUE_ALLOW_REMOTE=true`。
 

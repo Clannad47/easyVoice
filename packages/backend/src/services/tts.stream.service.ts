@@ -1,7 +1,11 @@
 import path from 'path'
-import { Readable, PassThrough } from 'stream'
+import { PassThrough } from 'node:stream'
 import { finished } from 'node:stream/promises'
-import type { WriteStream } from 'node:fs'
+import { createWriteStream } from 'node:fs'
+import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import type { Response } from 'express'
+import type { DataItem } from '../schema/generate'
 import type { DialogueOutcome } from '../storage/dialogueTasks'
 import { AUDIO_DIR, SEGMENT_MAX_RETRIES, SEGMENT_RETRY_BASE_DELAY_MS } from '../config'
 import { logger } from '../utils/logger'
@@ -75,17 +79,18 @@ export async function generateTTSStream(params: SynthesisParams, task: Task) {
     }
 
     const units = planSpeech(text)
+    let outcome: DialogueOutcome
     if (useLLM) {
       const fallbackVoice = voice && voice.includes('-') ? voice : defaultVoiceFor(lang, spoken)
       const state: { warning?: string } = {}
-      await streamSegments(
-        task,
+      outcome = await streamSegments(segment.id,
         castWithLLM(units, { lang, voiceList, fallbackVoice, llm: params.llm, task, state }),
-        () => state.warning
-      )
+        { res, warning: () => state.warning })
     } else {
-      await streamSegments(task, fromList(unitsToCast(units, { voice, rate, pitch, volume, engine })))
+      outcome = await streamSegments(segment.id, fromList(unitsToCast(units, { voice, rate, pitch, volume, engine })), { res })
     }
+    if (outcome.status === 'failed') failStream(task, new Error(outcome.message))
+    else task.endTask?.(task.id)
   } catch (err) {
     failStream(task, err as Error)
   }
@@ -108,13 +113,25 @@ export function planJsonItems(items: DialogueParams[]): CastSegment[] {
   })
 }
 
-export async function generateTTSStreamJson(formatedBody: DialogueParams[], task: Task, tracked = false): Promise<DialogueOutcome> {
-  try {
-    return await streamSegments(task, fromList(planJsonItems(formatedBody)), undefined, tracked)
-  } catch (err) {
-    failStream(task, err as Error)
-    return { status: 'failed', message: (err as Error).message }
-  }
+interface RenderTarget {
+  res?: Response
+  signal?: AbortSignal
+  warning?: () => string | undefined
+}
+
+export function renderDialogueFile(data: DataItem[], signal: AbortSignal): Promise<DialogueOutcome> {
+  return renderDialogue(data, { signal })
+}
+
+export function renderDialogue(data: DataItem[], target: RenderTarget): Promise<DialogueOutcome> {
+  const file = generateId(`dialogue-${randomUUID()}`, preprocessTextForTts(data[0].text))
+  const items = data.map((item) => ({
+    ...item, text: item.text.trim(), voice: item.voice ?? '', useLLM: false,
+    rate: item.rate && item.rate !== '0' ? item.rate : '+0%',
+    pitch: item.pitch && item.pitch !== '0' ? item.pitch : '+0Hz',
+    volume: item.volume && item.volume !== '0' ? item.volume : '+0%',
+  }))
+  return streamSegments(file, fromList(planJsonItems(items)), target)
 }
 
 async function* fromList(list: CastSegment[]): AsyncGenerator<CastSegment> {
@@ -168,250 +185,141 @@ async function* castWithLLM(
   }
 }
 
-/**
- * Single streaming engine for every stream path (plain / LLM / json).
- * Segments are synthesized sequentially and piped into one HTTP response + local mp3.
- * Each segment writes `<id>_tmp/seg-NNNN.json` containing word cues AND its frame-accurate
- * audio duration; the SRT is built from those in index order *before* the response ends,
- * so the client can fetch it as soon as the audio stream completes.
- */
-async function streamSegments(
-  task: Task,
-  source: AsyncIterable<CastSegment>,
-  getWarning?: () => string | undefined,
-  tracked = false
-): Promise<DialogueOutcome> {
-  const { res, segment } = task.context as Required<NonNullable<Task['context']>>
-  // Pull the first segment before sending headers so a first-chunk AI fallback can be flagged.
-  const iterator = source[Symbol.asyncIterator]()
-  const first = await iterator.next()
-  const rest: AsyncIterable<CastSegment> = {
-    [Symbol.asyncIterator]: () => {
-      let pendingFirst = !first.done
-      return {
-        next: () => {
-          if (pendingFirst) {
-            pendingFirst = false
-            return Promise.resolve(first)
-          }
-          return iterator.next()
-        },
-      }
-    },
-  }
-  const warning = getWarning?.()
-  const output = path.resolve(AUDIO_DIR, segment.id)
-  const tmpDir = output + '_tmp'
-  await ensureDir(tmpDir)
-  const outputStream = new PassThrough()
-  let cancelled = false
-  let current: Readable | null = null
+/** Render one segment at a time into a browser stream or a private staging file. */
+async function streamSegments(file: string, source: AsyncIterable<CastSegment>, { res, signal, warning }: RenderTarget): Promise<DialogueOutcome> {
+  const output = path.resolve(AUDIO_DIR, file)
+  const tmpDir = res ? output + '_tmp' : path.join(AUDIO_DIR, `.render-${file}`)
+  const audioPath = res ? output : path.join(tmpDir, file)
+  const srtPath = audioPath.replace(/\.mp3$/, '.srt')
   const abort = new AbortController()
-  // settles as soon as the client goes away, so no await below can outlive the request
-  let onCancel: () => void = () => {}
-  const cancelledP = new Promise<void>((resolve) => (onCancel = resolve))
+  const onCancel = () => abort.abort()
+  const onClose = () => { if (!res?.writableFinished) onCancel() }
+  res?.once('close', onClose)
+  signal?.addEventListener('abort', onCancel, { once: true })
+  if (res?.destroyed || signal?.aborted) onCancel()
 
-  const onClose = () => {
-    if (res.writableFinished || cancelled) return
-    cancelled = true
-    abort.abort()
-    task.endTask?.(task.id)
-    logger.info(`Streaming ${task.id} closed (client disconnect / cancel)`)
-    current?.destroy()
-    onCancel()
-  }
-  res.once('close', onClose)
-  if (res.destroyed) onClose()
+  const stream = new PassThrough()
   let started = false
-  let fileSaved: Promise<Error | undefined> | undefined
-  let localFile: WriteStream | undefined
-  const discardOutput = async () => {
-    if (!tracked || !started) return
-    localFile?.destroy()
-    await fileSaved
-    await Promise.all([fs.rm(output, { force: true }), fs.rm(output.replace(/\.mp3$/, '.srt'), { force: true })])
-  }
-  const startResponse = () => {
+  let publishedSrt = false
+  let publishedAudio = false
+  let completed = false
+  let localFile: ReturnType<typeof createWriteStream> | undefined
+  let fileSaved: Promise<void> | undefined
+  const startOutput = () => {
     if (started) return
     started = true
-    localFile = streamToResponse(res, outputStream, {
-      headers: {
-        'content-type': 'application/octet-stream',
-        'x-generate-tts-type': 'stream',
-        'x-generate-tts-id': segment.id,
-        ...(warning ? { 'x-generate-tts-warning': warning } : {}),
-        'Access-Control-Expose-Headers': 'x-generate-tts-type, x-generate-tts-id, x-generate-tts-warning',
-      },
-      fileName: segment.id,
-      endResponse: !tracked,
-      onEnd: () => {
-        task.endTask?.(task.id)
-        logger.info(`Streaming ${task.id} finished`)
-      },
-    })
-    if (localFile) {
-      fileSaved = finished(localFile).then(() => undefined, (err: Error) => {
-        if (!tracked) logger.error(`Audio file write failed: ${err.message}`)
-        return err
+    if (res) {
+      const notice = warning?.()
+      localFile = streamToResponse(res, stream, {
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-generate-tts-type': 'stream',
+          'x-generate-tts-id': file,
+          ...(notice ? { 'x-generate-tts-warning': notice } : {}),
+          'Access-Control-Expose-Headers': 'x-generate-tts-type, x-generate-tts-id, x-generate-tts-warning',
+        },
+        fileName: file,
       })
+    } else {
+      localFile = createWriteStream(audioPath)
+      stream.pipe(localFile)
+    }
+    if (localFile) fileSaved = finished(localFile).catch((err: Error) => { abort.abort(err) })
+  }
+  const writeOut = async (buffer: Buffer) => {
+    abort.signal.throwIfAborted()
+    startOutput()
+    if (!stream.write(buffer)) {
+      await once(stream, 'drain', { signal: abort.signal })
     }
   }
 
-  const jsonPaths: string[] = []
-  let index = 0
+  const subtitleFiles: { json: string }[] = []
   let liveDone = false
   let mingReferences: Map<string, string> | undefined
-  const writeOut = async (buf: Buffer) => {
-    if (cancelled) return
-    startResponse()
-    if (!outputStream.write(buf)) {
-      await Promise.race([
-        new Promise<void>((resolve) => outputStream.once('drain', () => resolve())),
-        cancelledP,
-      ])
-    }
-  }
   try {
-    for await (const seg of rest) {
-      if (cancelled) break
+    abort.signal.throwIfAborted()
+    await ensureDir(tmpDir)
+    for await (const seg of source) {
+      abort.signal.throwIfAborted()
+      const index = subtitleFiles.length
       const subtitlePath = segmentSubtitlePath(tmpDir, index)
-      const retryOpts = {
+      const retry = {
         retries: SEGMENT_MAX_RETRIES,
         baseDelayMs: SEGMENT_RETRY_BASE_DELAY_MS,
         onError: (err: unknown, attempt: number) =>
           logger.warn(`Segment ${index + 1} failed (attempt ${attempt}/${SEGMENT_MAX_RETRIES}): ${(err as Error).message}`),
+        signal: abort.signal,
       }
       if (seg.silenceMs) {
-        // Real silence: Edge-format silent frames + an empty cue list whose duration
-        // shifts every later subtitle by exactly the inserted gap.
         const { buffer, durationMs } = silentMp3(seg.silenceMs)
-        await fs.writeFile(subtitlePath, JSON.stringify(toSegmentDoc([], durationMs)))
+        await fs.writeFile(subtitlePath, JSON.stringify(toSegmentDoc([], durationMs)), { signal: abort.signal })
         await writeOut(buffer)
       } else if (seg.engine === 'ming') {
         if (seg.emotion) mingReferences ??= new Map()
-        const audio = await synthesizeMingSegment(seg, subtitlePath, abort.signal, mingReferences)
-        await writeOut(audio)
+        await writeOut(await synthesizeMingSegment(seg, subtitlePath, abort.signal, mingReferences))
       } else if (seg.engine === 'azure') {
         const { audio, durationMs } = await azureTtsEngine.synthesizeSegment(seg.text, { ...seg, signal: abort.signal })
         const cue = { part: seg.text, start: 0, end: durationMs, kind: 'segment' as const }
         await fs.writeFile(subtitlePath, JSON.stringify(toSegmentDoc([cue], durationMs)), { signal: abort.signal })
         await writeOut(audio)
-      } else if (!liveDone) {
+      } else if (res && !liveDone) {
         liveDone = true
-        // First spoken segment is piped live for low time-to-first-audio. Only connection
-        // failures are retryable here; once bytes are on the wire a mid-stream drop
-        // fails the request (see catch below) instead of silently truncating.
-        const pending = safeRunWithRetry(
-          () =>
-            generateSingleVoiceStream({ ...seg, output, outputType: 'stream', subtitlePath }) as Promise<Readable>,
-          retryOpts
-        ) as Promise<Readable>
-        const audio = await Promise.race([pending, cancelledP.then(() => null)])
-        if (cancelled || !audio) {
-          // cancelled while Edge was still connecting: drop that segment's stream when it arrives
-          pending.then((a) => a?.destroy()).catch(() => {})
-          break
-        }
-        current = audio
-        startResponse()
-        await new Promise<void>((resolve, reject) => {
-          audio.on('end', resolve)
-          audio.on('error', (e) => (cancelled ? resolve() : reject(e)))
-          audio.on('close', () => (cancelled ? resolve() : undefined))
-          cancelledP.then(() => resolve())
-          audio.pipe(outputStream, { end: false })
-        })
-        current = null
+        const audio = await safeRunWithRetry(() => generateSingleVoiceStream({ ...seg, output, subtitlePath, signal: abort.signal }), retry)
+        startOutput()
+        audio.pipe(stream, { end: false })
+        await finished(audio, { cleanup: true })
       } else {
-        // Later segments: synthesize the whole segment (retrying any WebSocket drop,
-        // including mid-segment 1006s) and only then append it. Playback is already
-        // far behind the producer, so this costs no audible latency but guarantees
-        // every segment is either complete or retried — never half-written.
-        const pending = safeRunWithRetry(
-          () => generateSingleVoiceBuffer({ ...seg, output, subtitlePath }),
-          retryOpts
-        )
-        const buf = await Promise.race([pending, cancelledP.then(() => null)])
-        if (cancelled || !buf) {
-          pending.catch(() => {})
-          break
-        }
-        await writeOut(buf)
+        const audio = await safeRunWithRetry(() => generateSingleVoiceBuffer({ ...seg, output, subtitlePath, signal: abort.signal }), retry)
+        await writeOut(audio)
       }
-      if (cancelled) break
-      jsonPaths.push(subtitlePath)
-      logger.info(
-        seg.silenceMs
-          ? `Segment ${index + 1} streamed: silence ${seg.silenceMs}ms`
-          : `Segment ${index + 1} streamed: ${seg.text.slice(0, 12)}…`
-      )
-      index++
+      subtitleFiles.push({ json: subtitlePath })
     }
-  } catch (err) {
-    const error = err as Error
-    logger.error(`Stream segment ${index + 1} failed: ${error.message}`)
-    if (!cancelled) {
-      if (res.headersSent) {
-        outputStream.emit('error', error)
-        task.endTask?.(task.id)
-      } else {
-        outputStream.destroy()
-        failStream(task, error)
-      }
-    }
-    await cleanupTmp(tmpDir)
-    await discardOutput()
-    return cancelled ? { status: 'cancelled', message: '已取消生成。' } : { status: 'failed', message: error.message }
-  }
 
-  if (cancelled) {
-    logger.info(`Streaming ${task.id} cancelled after ${index} segment(s); skipping SRT`)
-    await cleanupTmp(tmpDir)
-    await discardOutput()
-    return { status: 'cancelled', message: '已取消生成。' }
-  }
-  let subtitleError: Error | undefined
-  try {
-    const srtPath = output.replace(/\.mp3$/, '.srt')
-    const { durationMs, cues } = await buildSrtFromSegments(
-      jsonPaths.map((json) => ({ json })),
-      srtPath
-    )
-    logger.info(`SRT built: ${cues} cues, ${(durationMs / 1000).toFixed(2)}s over ${jsonPaths.length} segment(s)`)
+    abort.signal.throwIfAborted()
+    const { durationMs, cues } = await buildSrtFromSegments(subtitleFiles, srtPath)
+    logger.info(`SRT built: ${cues} cues, ${(durationMs / 1000).toFixed(2)}s over ${subtitleFiles.length} segment(s)`)
+    stream.end()
+    await fileSaved
+    abort.signal.throwIfAborted()
+    if (!res) {
+      await fs.rename(srtPath, output.replace(/\.mp3$/, '.srt'))
+      publishedSrt = true
+      abort.signal.throwIfAborted()
+      await fs.rename(audioPath, output)
+      publishedAudio = true
+      await cleanupTmp(tmpDir)
+      abort.signal.throwIfAborted()
+    }
+    completed = true
+    return { status: 'completed', file }
   } catch (err) {
-    subtitleError = err as Error
-    logger.error(`SRT build failed: ${(err as Error).message}`)
+    if (signal?.aborted || (res?.destroyed && !res.writableFinished)) return { status: 'cancelled', message: '已取消生成。' }
+    const error = err instanceof Error ? err : new Error(String(err))
+    logger.error(`Dialogue render ${file} failed: ${error.message}`)
+    if (res?.headersSent) res.destroy(error)
+    return { status: 'failed', message: error.message }
+  } finally {
+    signal?.removeEventListener('abort', onCancel)
+    res?.off('close', onClose)
+    if (!completed) {
+      stream.destroy()
+      localFile?.destroy()
+      await fileSaved
+      if ((res && started) || publishedAudio) await fs.rm(output, { force: true })
+      if ((res && started) || publishedSrt) await fs.rm(output.replace(/\.mp3$/, '.srt'), { force: true })
+    }
+    if (res || !completed) await cleanupTmp(tmpDir)
   }
-  await cleanupTmp(tmpDir)
-  if (cancelled) {
-    await discardOutput()
-    return { status: 'cancelled', message: '已取消生成。' }
-  }
-  if (tracked && subtitleError) {
-    if (res.headersSent) outputStream.emit('error', subtitleError)
-    else failStream(task, subtitleError)
-    task.endTask?.(task.id)
-    await discardOutput()
-    return { status: 'failed', message: subtitleError.message }
-  }
-  startResponse()
-  outputStream.end()
-  const fileError = tracked ? await fileSaved : undefined
-  if (fileError || cancelled) {
-    await discardOutput()
-    return cancelled ? { status: 'cancelled', message: '已取消生成。' }
-      : { status: 'failed', message: '无法保存生成的音频。' }
-  }
-  return { status: 'completed', file: segment.id }
 }
 
 function failStream(task: Task, error: Error) {
   logger.error(`Stream task ${task.id} failed: ${error.message}`)
   const res = task.context?.res
   task.endTask?.(task.id)
-  if (res && !res.headersSent) {
+  if (res && !res.headersSent && !res.destroyed) {
     res.status(500).json({ code: 500, success: false, message: error.message })
-  } else if (res && !res.writableEnded) {
+  } else if (res && !res.writableEnded && !res.destroyed) {
     res.end()
   }
 }

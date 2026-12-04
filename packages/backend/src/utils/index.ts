@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from 'fs'
 import { resolve } from 'path'
 import { Response } from 'express'
 import { PassThrough, Readable, Stream } from 'stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import { logger } from './logger'
 import { AUDIO_DIR } from '../config'
 
@@ -35,17 +36,20 @@ export async function safeRunWithRetry<T>(
     retries?: number
     baseDelayMs?: number
     onError?: (err: unknown, attempt: number) => void
+    signal?: AbortSignal
   } = {}
 ): Promise<T> {
-  const { retries = 3, baseDelayMs = 200, onError = defaultErrorHandler } = options
+  const { retries = 3, baseDelayMs = 200, onError = defaultErrorHandler, signal } = options
 
   for (let attempt = 0; attempt < retries; attempt++) {
+    signal?.throwIfAborted()
     try {
       return await fn()
     } catch (err) {
+      signal?.throwIfAborted()
       onError(err, attempt + 1)
       if (attempt < retries - 1) {
-        await asyncSleep(baseDelayMs * (attempt + 1))
+        await delay(baseDelayMs * (attempt + 1), undefined, { signal })
       } else {
         throw err
       }
@@ -63,9 +67,6 @@ function defaultErrorHandler(err: unknown, attempt: number): void {
   } else {
     console.error(`Attempt ${attempt} failed for ${fnName}:`, (err as Error).message)
   }
-}
-export async function asyncSleep(delay = 200) {
-  return new Promise((resolve) => setTimeout(resolve, delay))
 }
 export function generateId(voice: string, text: string) {
   const now = Date.now()
@@ -124,7 +125,6 @@ export function streamToResponse(
     onEnd,
     onClose,
     fileName,
-    endResponse = true,
   } = options
 
   const outputStream = new PassThrough()
@@ -229,7 +229,7 @@ export function streamToResponse(
     return
   }
   const streamer = inputStream.pipe(outputStream)
-  streamer.pipe(res, { end: endResponse })
+  streamer.pipe(res)
 
   if (fileName) {
     const streamFile = resolve(AUDIO_DIR, fileName)
@@ -245,7 +245,6 @@ interface StreamOptions {
   onEnd?: () => void
   onClose?: () => void
   fileName?: string
-  endResponse?: boolean
 }
 export function streamWithLimit(res: Response, filePath: string, bitrate = 128) {
   const byteRate = (bitrate * 1024) / 8 // kbps to bytes per second

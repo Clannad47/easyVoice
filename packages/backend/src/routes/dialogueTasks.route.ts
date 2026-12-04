@@ -1,8 +1,8 @@
 import { Router, type ErrorRequestHandler } from 'express'
 import { z, ZodError } from 'zod'
-import { validateJson } from '../schema/generate'
+import { validateJson, type JsonSchema } from '../schema/generate'
 import { dialogueDraftSchema } from '../schema/dialogue'
-import { generateJson } from '../controllers/stream.controller'
+import { cancelDialogueJob, enqueueDialogueJob } from '../services/dialogueJobs'
 import { dialogueTasks, DialogueTaskProblem } from '../storage/dialogueTasks'
 
 const router = Router()
@@ -49,15 +49,20 @@ router.post('/:id/generate', (req, res, next) => {
   const store = dialogueTasks()
   const task = store.get(id)
   if (task.revision !== expected) throw new DialogueTaskProblem(409, '台本版本已更新，请刷新任务后再试。')
+  if (task.status === 'generating') throw new DialogueTaskProblem(409, '任务正在生成，请等待生成结束。')
   req.body = task.script
   validateJson(req, res, () => {
     try {
-      const runId = store.begin(id, expected)
-      void generateJson(req, res, next, (outcome) => store.finish(id, runId, expected, outcome))
+      const { data }: JsonSchema = req.body
+      res.status(202).json({ success: true, data: enqueueDialogueJob(store, id, expected, data) })
     } catch (err) {
       next(err)
     }
   })
+})
+router.post('/:id/cancel', (req, res) => {
+  const task = cancelDialogueJob(dialogueTasks(), req.params.id)
+  res.status(202).json({ success: true, data: task })
 })
 
 const taskErrors: ErrorRequestHandler = (err, _req, res, next) => {

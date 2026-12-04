@@ -32,6 +32,7 @@ interface TtsOptions {
   saveSubtitles?: boolean // 是否保存字幕
   /** Explicit subtitle json path (deterministic ordering for multi-segment jobs). */
   subtitlePath?: string
+  signal?: AbortSignal
 }
 type configure = {
   voice?: string
@@ -86,20 +87,22 @@ class EdgeTTS {
     this.timeout = timeout
   }
 
-  async _connectWebSocket(retryOn403 = true): Promise<WebSocket> {
+  async _connectWebSocket(retryOn403 = true, signal?: AbortSignal): Promise<WebSocket> {
     try {
-      return await this._openWebSocket()
+      return await this._openWebSocket(signal)
     } catch (err) {
+      signal?.throwIfAborted()
       // 403 通常是 Sec-MS-GEC 过期/本机时钟偏差：用服务器 Date 校正后重试一次
       const serverDate = (err as { serverDate?: string }).serverDate
       if (retryOn403 && (err as { statusCode?: number }).statusCode === 403 && adjustClockSkew(serverDate)) {
-        return this._connectWebSocket(false)
+        return this._connectWebSocket(false, signal)
       }
       throw err
     }
   }
 
-  _openWebSocket(): Promise<WebSocket> {
+  async _openWebSocket(signal?: AbortSignal): Promise<WebSocket> {
+    signal?.throwIfAborted()
     const wsConnect = new WebSocket(
       `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&ConnectionId=${connectId()}&Sec-MS-GEC=${generateSecMsGecToken()}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}`,
       {
@@ -119,8 +122,10 @@ class EdgeTTS {
         agent: this.proxy ? new HttpsProxyAgent(this.proxy) : undefined,
       }
     )
+    const onAbort = () => wsConnect.terminate()
+    signal?.addEventListener('abort', onAbort, { once: true })
 
-    return new Promise((resolve: (ws: WebSocket) => void, reject: (reason: Error) => void) => {
+    return new Promise<WebSocket>((resolve, reject) => {
       const timeoutId = setTimeout(() => {
         wsConnect.close()
         reject(new Error('WebSocket connection timed out'))
@@ -168,12 +173,12 @@ class EdgeTTS {
 
       wsConnect.on('close', (code: number, reason: string) => {
         clearTimeout(timeoutId)
-        if (code !== 1000) {
+        if (code !== 1000 || signal?.aborted) {
           // 1000 表示正常关闭
           reject(new Error(`WebSocket closed unexpectedly with code ${code}: ${reason.toString()}`))
         }
       })
-    })
+    }).finally(() => signal?.removeEventListener('abort', onAbort))
   }
   async getSrtPath(audioPath: string): Promise<string> {
     let basePath = audioPath + '.srt.json'
@@ -201,7 +206,8 @@ class EdgeTTS {
     audioPath: string,
     outputType: string | undefined,
     durationMs: number,
-    explicitPath?: string
+    explicitPath?: string,
+    signal?: AbortSignal
   ) {
     let subPath = explicitPath || audioPath + '.json'
     if (!explicitPath && outputType === 'stream') {
@@ -216,6 +222,7 @@ class EdgeTTS {
     const cues = restoreCueDisplay(alignCueText(spoken, subFile), spoken, spans)
     await writeFile(subPath, JSON.stringify(toSegmentDoc(cues, durationMs), null, 2), {
       encoding: 'utf-8',
+      signal,
     })
     return subPath
   }
@@ -226,6 +233,7 @@ class EdgeTTS {
       audioPath,
       saveSubtitles = this.saveSubtitles,
       subtitlePath,
+      signal,
     } = options
     const frameCounter = new Mp3FrameCounter()
     let turnEnded = false
@@ -236,9 +244,14 @@ class EdgeTTS {
 
     let _wsConnect: WebSocket
     try {
-      _wsConnect = await this._connectWebSocket()
+      _wsConnect = await this._connectWebSocket(true, signal)
     } catch (err) {
+      signal?.throwIfAborted()
       throw new Error(`Failed to connect WebSocket: ${(err as Error).message}`)
+    }
+    if (signal?.aborted) {
+      _wsConnect.terminate()
+      signal.throwIfAborted()
     }
 
     let audioStream: WriteStream | undefined
@@ -265,6 +278,7 @@ class EdgeTTS {
         destroy(err, callback) {
           isStreamDestroyed = true
           _wsConnect.close()
+          signal?.removeEventListener('abort', stop)
           callback(err)
         },
       })
@@ -282,6 +296,11 @@ class EdgeTTS {
     }
     let timeout = setTimeout(onTimeout, this.timeout)
 
+    const stop = () => {
+      _wsConnect.terminate()
+      clearTimeout(timeout)
+      if (readableStream) readableStream.destroy(signal?.reason)
+    }
     // 处理 WebSocket 消息
     _wsConnect.on('message', (data: Buffer, isBinary: boolean) => {
       clearTimeout(timeout)
@@ -319,8 +338,9 @@ class EdgeTTS {
                 audioPath!,
                 outputType,
                 frameCounter.durationMs,
-                subtitlePath
-              ).catch((err) => console.error('save subtitles failed:', (err as Error).message))
+                subtitlePath,
+                signal
+              ).catch((err: Error) => { if (!signal?.aborted) console.error('save subtitles failed:', err.message) })
             : Promise.resolve()
           if (outputType === 'file') {
             _wsConnect.close()
@@ -377,7 +397,7 @@ class EdgeTTS {
     // WebSocket 关闭处理
     _wsConnect.on('close', (code: number, reason: string) => {
       clearTimeout(timeout)
-      if (code !== 1000 && !turnEnded) {
+      if (!turnEnded) {
         const errMsg = `WebSocket closed unexpectedly with code ${code}: ${reason.toString()}`
         if (outputType === 'file') {
           audioStream?.end()
@@ -419,12 +439,20 @@ class EdgeTTS {
 
     // 立即返回
     if (outputType === 'stream') {
+      signal?.addEventListener('abort', stop, { once: true })
       return readableStream!
     } else if (outputType === 'buffer') {
-      return new Promise<Buffer>((resolve, reject) => {
-        resolveBuffer = resolve
-        rejectBuffer = reject
-      })
+      const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
+      resolveBuffer = resolve
+      rejectBuffer = reject
+      signal?.addEventListener('abort', stop, { once: true })
+      try {
+        const audio = await promise
+        signal?.throwIfAborted()
+        return audio
+      } finally {
+        signal?.removeEventListener('abort', stop)
+      }
     } else if (outputType === 'file') {
       return new Promise<void>((resolve, reject) => {
         resolveFile = resolve

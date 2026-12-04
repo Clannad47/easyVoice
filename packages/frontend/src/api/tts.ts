@@ -220,8 +220,8 @@ export function planDialogue(text: string, signal: AbortSignal) {
   return prepareDialogue('/dialogue/plan', { text }, signal, 'AI 编排失败，请稍后重试。')
 }
 
-async function submitDialogue(path: string, body: DialogueScript | { revision: number }, signal: AbortSignal) {
-  const response = await api.post<Blob>(path, body, {
+export async function generateDialogue(script: DialogueScript, signal: AbortSignal) {
+  const response = await api.post<Blob>('/generateJson', script, {
     responseType: 'blob',
     timeout: 0,
     signal,
@@ -243,10 +243,6 @@ async function submitDialogue(path: string, body: DialogueScript | { revision: n
   }
 }
 
-export function generateDialogue(script: DialogueScript, signal: AbortSignal) {
-  return submitDialogue('/generateJson', script, signal)
-}
-
 export interface DialogueTaskSummary {
   id: string
   title: string
@@ -265,12 +261,12 @@ export class DialogueTaskError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
-async function requestDialogueTask<T>(method: 'get' | 'post' | 'put', path: string, data?: object) {
+async function requestDialogueTask<T>(method: 'get' | 'post' | 'put', path: string, data?: object, fallback = '无法读取或保存台本任务。') {
   const response = await api.request<{ data?: T } & DialogueProblem>({
     method, url: `/dialogue/tasks${path}`, data, validateStatus: () => true,
   })
-  if (response.status < 200 || response.status >= 300 || !response.data.data) {
-    throw new DialogueTaskError(response.status, dialogueProblem(response.data, '无法读取或保存台本任务。').message)
+  if (response.status < 200 || response.status >= 300 || !response.data?.data) {
+    throw new DialogueTaskError(response.status, dialogueProblem(response.data, fallback).message)
   }
   return response.data.data
 }
@@ -281,16 +277,9 @@ export const createDialogueTask = (title: string, script: DialogueScript) =>
   requestDialogueTask<DialogueTask>('post', '', { title, script })
 export const saveDialogueTask = (id: string, revision: number, title: string, script: DialogueScript) =>
   requestDialogueTask<DialogueTask>('put', `/${encodeURIComponent(id)}`, { revision, title, script })
-export async function generateDialogueTask(id: string, revision: number, signal: AbortSignal) {
-  const response = await api.post<ReadableStream<Uint8Array>>(
-    `/dialogue/tasks/${encodeURIComponent(id)}/generate`, { revision },
-    { adapter: 'fetch', responseType: 'stream', timeout: 0, signal, validateStatus: () => true }
-  )
-  if (response.status !== 200 || response.headers['content-type']?.includes('application/json')) {
-    const problem = await new Response(response.data).json() as DialogueProblem
-    throw dialogueProblem(problem, '对话生成失败，请稍后重试。')
-  }
-  await response.data.pipeTo(new WritableStream<Uint8Array>(), { signal })
-}
+export const generateDialogueTask = (id: string, revision: number) =>
+  requestDialogueTask<DialogueTask>('post', `/${encodeURIComponent(id)}/generate`, { revision }, '无法提交对话生成，请重试。')
+export const cancelDialogueTask = (id: string) =>
+  requestDialogueTask<DialogueTask>('post', `/${encodeURIComponent(id)}/cancel`, undefined, '无法取消对话生成，请重试。')
 
 export const downloadFile = (file: string) => `${api.defaults.baseURL}/download/${encodeURIComponent(file)}`
