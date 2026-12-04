@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto'
 import { Request, Response, NextFunction } from 'express'
 import { logger } from '../utils/logger'
 import taskManager from '../utils/taskManager'
+import type { DialogueEngine } from '../schema/dialogue'
 import type { EdgeSchema, JsonSchema } from '../schema/generate'
 import { generateTTSStream, generateTTSStreamJson } from '../services/tts.stream.service'
 import { generateId, streamWithLimit } from '../utils'
 import { preprocessTextForTts } from '../services/textNormalize'
 import type { DialogueOutcome } from '../storage/dialogueTasks'
-function formatBody(body: EdgeSchema & { openaiBaseUrl?: string; openaiKey?: string; openaiModel?: string }) {
+function formatBody<Engine extends DialogueEngine>(body: Omit<EdgeSchema, 'engine'> & { engine?: Engine; openaiBaseUrl?: string; openaiKey?: string; openaiModel?: string }) {
   const { text, pitch, voice, volume, rate, engine, useLLM } = body
   const positivePercent = (value: string | undefined) => {
     if (value === '0%' || value === '0' || value === undefined || value === '') return '+0%'
@@ -47,7 +48,7 @@ export async function createTaskStream(req: Request, res: Response, next: NextFu
       return
     }
     logger.debug('Generating audio with body:', { ...req.body, openaiKey: req.body?.openaiKey ? '***' : undefined })
-    const formattedBody = formatBody(req.body)
+    const formattedBody = formatBody<NonNullable<EdgeSchema['engine']>>(req.body)
     // never put the API key into task fields (tasks are readable via GET /task/:id)
     const { llm: _llm, ...taskFields } = formattedBody
     const task = taskManager.createTask(taskFields)

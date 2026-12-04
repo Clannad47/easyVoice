@@ -9,13 +9,16 @@ const api = axios.create({
   timeout: 60000,
 })
 
+export type DialogueEngine = 'edge' | 'ming' | 'azure'
+export const MING_MIN_RATE = -75
+
 export interface DialogueScript {
   version: 1
   roles: {
     id: string
     name: string
     voice: string
-    engine?: 'edge' | 'ming'
+    engine?: DialogueEngine
     rate?: number
     pitch?: number
     volume?: number
@@ -103,6 +106,19 @@ export const getMingVoices = async () => {
   })
   if (!data.success || !data.data) throw new Error(data.message || 'Ming 音色加载失败，请重试。')
   return data.data
+}
+
+export interface AzureVoice {
+  id: string
+  name: string
+  language: string
+  emotions: string[]
+}
+
+export const getAzureVoices = async () => {
+  const { data } = await api.get<ResponseWrapper<{ voices: AzureVoice[] }>>('/azureVoices')
+  if (!data.data) throw new Error(data.message || 'Microsoft Azure 音色加载失败，请重试。')
+  return data.data.voices
 }
 
 export interface LlmServerConfig {

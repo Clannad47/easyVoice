@@ -9,5 +9,7 @@ services:
       - DEBUG=true
       - OPENAI_BASE_URL=https://openrouter.ai/api/v1/
       - AUDIO_CACHE_TTL_MS=${AUDIO_CACHE_TTL_MS:-}
+      - AZURE_SPEECH_REGION=${AZURE_SPEECH_REGION:-}
+      - AZURE_SPEECH_KEY=${AZURE_SPEECH_KEY:-}
     volumes:
       - ./audio:/app/audio

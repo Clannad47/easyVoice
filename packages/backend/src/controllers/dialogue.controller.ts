@@ -1,17 +1,21 @@
 import type { Request, Response } from 'express'
 import { ZodError } from 'zod'
 import { dialogueDraftSchema, dialogueScriptSchema } from '../schema/dialogue'
+import { verifyAzureScript } from '../services/azure-dialogue.service'
 import { dialogueAIAvailable, dialogueSourceSchema, planDialogue } from '../services/dialogue.service'
 import { LlmRequestError } from '../utils/openai'
 
 export function validateScript(req: Request, res: Response) {
-  const schema = req.query.mode === 'draft' ? dialogueDraftSchema : dialogueScriptSchema
+  const draft = req.query.mode === 'draft'
+  const schema = draft ? dialogueDraftSchema : dialogueScriptSchema
   const script = schema.safeParse(req.body)
   if (!script.success) {
     res.status(400).json({ code: 400, success: false, errors: script.error.issues })
     return
   }
-  res.json({ code: 200, success: true, data: script.data })
+  const respond = () => res.json({ code: 200, success: true, data: script.data })
+  if (draft) respond()
+  else verifyAzureScript(script.data, res, respond)
 }
 
 export async function planScript(req: Request, res: Response) {

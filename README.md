@@ -98,7 +98,13 @@ pnpm start
 
 在「文本转语音」选 **Ming 本地**，或在「对话配音」为角色选标有 **Ming 本地** 的音色。音色由 Ming 的 `/voices` 提供，默认「灵小柔」，可用 `TTS_MING_VOICE` 修改；服务地址默认 `http://127.0.0.1:8765`，可用 `TTS_MING_BASE_URL` 修改。
 
-API 请求加上 `"engine":"ming"`，`voice` 填音色 ID（省略则使用默认音色）。`/generateJson` 按条目选引擎。Ming 不需要 API Key，与「AI 推荐」互斥；合成失败直接报错，不会把文本改发 Edge。EasyVoice 提供 MP3 和按段计时的 SRT；Ming 模式不提供语速、音调或音量调节。
+API 请求加上 `"engine":"ming"`，`voice` 填音色 ID（省略则使用默认音色）。Ming 不需要 API Key；失败时不会改走 Edge。语速 `rate` 为 -75% 至 +99%，音量 `volume` 为 -99% 至 +99%，音调 `pitch` 为 -99 Hz 至 +99 Hz。Ming 在合成后调整这三项，可与情绪同时使用；音调以 200 Hz 为基准换算变调比例，正音量增益过大可能产生削波。字幕按处理后的实际音频时长生成，显式停顿不随语速变化。
+
+### Microsoft Azure Speech 情绪
+
+现有 Microsoft Edge 音色仍支持语速、音调和音量，不支持情绪。要使用微软原生情绪，在后端 `.env` 或 Docker Compose 环境中设置 `AZURE_SPEECH_REGION` 和 `AZURE_SPEECH_KEY`（[Azure Speech 资源](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech)），重启后在「对话配音」选 **Microsoft Azure** 音色。密钥仅用于服务器端请求 Azure；可能产生 Azure 费用。
+
+`GET /api/v1/tts/azureVoices` 返回当前区域可用音色及每个音色的 `emotions`。台本角色使用 `"engine":"azure"`，在台词填该音色支持的 `emotion`。省略情绪或使用「中性」时按默认风格合成。Azure 字幕按段计时。
 
 ### 插入停顿（静音）
 
@@ -164,10 +170,10 @@ curl -sS -o output.srt "http://localhost:3000/api/v1/tts/download/${ID%.mp3}.srt
 }
 ```
 
-- `roles[].id` 唯一，`lines[].roleId` 必须引用已声明的角色。按 `lines` 顺序合成。角色的 `engine` 默认为 `edge`；可选 `rate`、`pitch`、`volume` 是 `-99`–`99` 的整数，仅 Edge 使用。
+- `roles[].id` 唯一，`lines[].roleId` 必须引用已声明的角色。按 `lines` 顺序合成。角色的 `engine` 默认为 `edge`，也可选 `ming` 或 `azure`；`rate`（%）、`pitch`（Hz）、`volume`（%）为 `-99`–`99` 的整数，其中 Ming 的 `rate` 最低为 `-75`。
 - `pauseBeforeMs`、`pauseAfterMs` 分别在句前、句后插入 0–30000 毫秒的真实静音，省略则为 0；相邻的句后和句前停顿会累加。SRT 会同步顺延。
   MP3 的实际静音精度为 24 毫秒，字幕按实际音频时长对齐。
-- `emotion` 仅用于支持 `EMOTION` 的 Ming 本地音色。同一音色可逐句切换情绪，省略则按原音色普通合成；`GET /api/v1/tts/mingVoices` 的 `data.emotions` 返回当前可选情绪。Edge 提交情绪会返回 400，不会静默忽略。
+- `emotion` 用于 Ming 或 Microsoft Azure。同一音色可逐句切换情绪；Ming 全局选项见 `GET /api/v1/tts/mingVoices` 的 `data.emotions`，Azure 按音色查询。Edge 或 Azure 音色不支持所请求的情绪时返回 400，不会静默降级。
 - `POST /api/v1/tts/dialogue/validate` 接收台本，返回校验后的 `data`；`POST /api/v1/tts/dialogue/plan` 接收 `{"text":"原文"}`（最多 12000 字），返回同格式的台本 `data`，不自动合成。AI 编排使用服务器配置的凭据；公开部署应为此接口配置访问控制与限流。
 - `/generateJson` 仍兼容旧版 `{"data":[...]}`，其条目也可使用 `pauseBeforeMs`、`pauseAfterMs` 和 `emotion`。下面是旧格式示例：
 

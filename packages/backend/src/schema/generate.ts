@@ -3,6 +3,9 @@ import { NextFunction, Response, Request } from 'express'
 import { z } from 'zod'
 import { logger } from '../utils/logger'
 import { dialogueEngine, dialoguePerformance, dialogueScriptSchema, scriptToSegments } from './dialogue'
+import { verifyAzureSegments } from '../services/azure-dialogue.service'
+import { parseAzureProsody } from '../tts/engines/azureTts'
+import { parseMingProsody } from '../tts/mingProsody'
 import {
   assertSafeOpenaiBaseUrlResolved,
   isOperatorBaseUrl,
@@ -13,7 +16,19 @@ import {
 
 export { sameBaseUrl }
 
-const synthesisEngine = dialogueEngine.optional()
+const synthesisEngine = z.enum(['edge', 'ming']).optional()
+
+interface ProsodyInput { rate?: string; pitch?: string; volume?: string }
+
+function validateProsody(item: ProsodyInput, ctx: z.RefinementCtx, parse: (input: ProsodyInput) => unknown) {
+  for (const field of ['rate', 'pitch', 'volume'] as const) {
+    try {
+      parse({ [field]: item[field] })
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', path: [field], message: (error as Error).message })
+    }
+  }
+}
 
 export const edgeSchema = z.object({
   text: z.string().trim().min(5, { message: '文本最少 5 字符！' }),
@@ -29,7 +44,7 @@ const mingSchema = edgeSchema.extend({
   engine: z.literal('ming'),
   voice: z.string().trim().min(1).optional(),
   useLLM: z.literal(false).optional(),
-})
+}).superRefine((item, ctx) => validateProsody(item, ctx, parseMingProsody))
 
 export const llmSchema = z.object({
   text: z.string().trim().min(5, { message: '文本最少 5 字符！' }),
@@ -52,7 +67,7 @@ export const llmSchema = z.object({
 const dataItemSchema = z.object({
   text: z.string().min(1, '文本内容不能为空'),
   voice: z.string().trim().min(1, '语音类型不能为空').optional(),
-  engine: synthesisEngine,
+  engine: dialogueEngine.optional(),
   rate: z.string().default(''),
   pitch: z.string().default(''),
   volume: z.string().default(''),
@@ -60,9 +75,12 @@ const dataItemSchema = z.object({
 }).refine((item) => item.engine === 'ming' || item.voice, {
   path: ['voice'],
   message: '语音类型不能为空',
-}).refine((item) => !item.emotion || item.engine === 'ming', {
+}).refine((item) => !item.emotion || item.engine === 'ming' || item.engine === 'azure', {
   path: ['emotion'],
-  message: '只有 Ming 本地音色支持情绪。',
+  message: 'Edge 音色不支持情绪，请使用 Ming 或 Azure。',
+}).superRefine((item, ctx) => {
+  if (item.engine === 'ming') validateProsody(item, ctx, parseMingProsody)
+  else if (item.engine === 'azure') validateProsody(item, ctx, parseAzureProsody)
 })
 
 const jsonSchema = z.object({
@@ -175,8 +193,8 @@ export const validateLLM = (req: Request, res: Response, next: NextFunction) => 
 export const validateJson = (req: Request, res: Response, next: NextFunction) => {
   try {
     const payload = req.body
-    const body = payload?.version !== undefined || payload?.roles !== undefined || payload?.lines !== undefined
-      ? { data: scriptToSegments(dialogueScriptSchema.parse(payload)) }
+    const structured = payload?.version !== undefined || payload?.roles !== undefined || payload?.lines !== undefined
+    const body = structured ? { data: scriptToSegments(dialogueScriptSchema.parse(payload)) }
       : jsonSchema.parse(payload)
     if (LIMIT_TEXT_LENGTH) {
       const length = body.data.reduce((sum, item) => sum + item.text.length, 0)
@@ -190,8 +208,10 @@ export const validateJson = (req: Request, res: Response, next: NextFunction) =>
         return
       }
     }
-    req.body = body
-    next()
+    verifyAzureSegments(body.data, structured ? 'lines' : 'data', res, () => {
+      req.body = body
+      next()
+    })
   } catch (error) {
     if (error instanceof z.ZodError) {
       res.status(400).json({ code: 400, errors: error.errors, success: false })

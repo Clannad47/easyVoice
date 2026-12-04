@@ -1,10 +1,10 @@
-import type { DialogueScript } from '@/api/tts'
+import { MING_MIN_RATE, type DialogueEngine, type DialogueScript } from '@/api/tts'
 
 export interface DialogueRole {
   id: string | number
   name: string
   voice: string
-  engine?: 'edge' | 'ming'
+  engine?: DialogueEngine
   rate?: number | ''
   pitch?: number | ''
   volume?: number | ''
@@ -33,6 +33,18 @@ export function dialogueRoleVoice(role: DialogueRole) {
     : role.voice
 }
 
+export function dialogueRoleRateMin(role: DialogueRole) {
+  return dialogueRoleEngine(role) === 'ming' ? MING_MIN_RATE : -99
+}
+
+export function dialogueLineEmotion(engine: DialogueEngine | undefined, emotion: string | undefined, options?: string[]) {
+  const neutral = engine === 'azure' && emotion === '中性' ? emotion : undefined
+  const problem = emotion && !neutral && !options?.includes(emotion)
+    ? `当前音色无法使用情绪「${emotion}」，设置已保留。请重置情绪或选择支持该情绪的音色。`
+    : undefined
+  if (options?.length || problem) return { options, neutral, problem }
+}
+
 function pauseMs(seconds: number | '' | undefined, label: string) {
   if (seconds === undefined || seconds === '') return undefined
   if (!Number.isFinite(seconds) || seconds < 0 || seconds > 30) {
@@ -41,10 +53,10 @@ function pauseMs(seconds: number | '' | undefined, label: string) {
   return Math.round(seconds * 1000)
 }
 
-function prosody(value: number | '' | undefined, label: string) {
+function prosody(value: number | '' | undefined, role: string, field: string, min = -99) {
   if (value === undefined || value === '') return undefined
-  if (!Number.isInteger(value) || value < -99 || value > 99) {
-    throw new Error(`角色「${label}」的语速、音调和音量须为 -99 至 99 之间的整数。`)
+  if (!Number.isInteger(value) || value < min || value > 99) {
+    throw new Error(`角色「${role}」的${field}须为 ${min} 至 99 之间的整数。`)
   }
   return value
 }
@@ -75,8 +87,9 @@ export function buildDialogueScript(roles: DialogueRole[], lines: DialogueLine[]
     const label = `第 ${index + 1} 句`
     if (!role || !dialogueRoleVoice(role).trim()) throw new Error(`请为${label}的角色选择音色。`)
     if (!line.text.trim()) throw new Error(`请填写${label}台词。`)
-    if (line.emotion && dialogueRoleEngine(role) !== 'ming') {
-      throw new Error(`${label}的角色不支持情绪，请重置情绪或改用 Ming 音色。`)
+    const engine = dialogueRoleEngine(role)
+    if (line.emotion && engine !== 'ming' && engine !== 'azure') {
+      throw new Error(`${label}的角色不支持情绪，请重置情绪或改用支持情绪的音色。`)
     }
     return {
       roleId: String(line.roleId),
@@ -95,7 +108,9 @@ export function buildDialogueScript(roles: DialogueRole[], lines: DialogueLine[]
       if (!voice.trim()) throw new Error(`请为角色「${name}」选择音色，或删除未使用的角色。`)
       return {
         id: String(role.id), name, voice, engine: dialogueRoleEngine(role),
-        rate: prosody(role.rate, name), pitch: prosody(role.pitch, name), volume: prosody(role.volume, name),
+        rate: prosody(role.rate, name, '语速', dialogueRoleRateMin(role)),
+        pitch: prosody(role.pitch, name, '音调'),
+        volume: prosody(role.volume, name, '音量'),
       }
     }),
     lines: scriptLines,

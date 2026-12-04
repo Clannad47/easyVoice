@@ -1,15 +1,76 @@
 import type * as ChildProcess from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { synthesizeMingSegment } from '../src/services/ming-tts.service'
 import { MingTtsEngine } from '../src/tts/engines/mingTts'
 import { silentMp3 } from '../src/utils/mp3'
 
 const engine = new MingTtsEngine('http://127.0.0.1:8765', '灵小柔')
 
 afterEach(() => jest.restoreAllMocks())
+
+function mockMp3Encoding(audio: Buffer) {
+  const childProcess = jest.requireActual<typeof ChildProcess>('node:child_process')
+  return jest.spyOn(childProcess, 'spawn').mockImplementation(() => {
+    const child = Object.assign(new childProcess.ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() })
+    queueMicrotask(() => {
+      child.stdout.end(audio)
+      child.emit('close', 0)
+    })
+    return child
+  })
+}
+
+test.each([
+  { rate: ' -75% ', pitch: '50', volume: '75%', filter: 'aresample=24000,asetrate=30000,atempo=0.5,atempo=0.5,atempo=0.8,volume=1.75' },
+  { rate: '+99%', pitch: '-99Hz', filter: `aresample=24000,asetrate=12120,atempo=2,atempo=${199 / 101}` },
+  { rate: '25', volume: '-20%', filter: 'atempo=1.25,volume=0.8' },
+  { rate: '-0%', pitch: '  ', volume: '0', filter: undefined },
+])('encodes Ming prosody ($rate, $pitch, $volume) and uses the resulting MP3 duration', async ({ rate, pitch, volume, filter }) => {
+  const dir = await mkdtemp(join(tmpdir(), 'easyvoice-ming-'))
+  try {
+    const wavPath = join(dir, 'input.wav')
+    const subtitlePath = join(dir, 'subtitle.json')
+    await writeFile(wavPath, '')
+    const { buffer: audio, durationMs } = silentMp3(96)
+    const encode = mockMp3Encoding(audio)
+    const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ wav_path: wavPath }))
+
+    const text = '这是本地文本。'
+    await expect(synthesizeMingSegment({ text, voice: '灵小萌', rate, pitch, volume }, subtitlePath)).resolves.toEqual(audio)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    const [[url, init]] = fetcher.mock.calls
+    expect(new URL(String(url)).pathname).toMatch(/\/tts$/)
+    expect(JSON.parse(String(init?.body))).toEqual({ text, voice: '灵小萌', seed: 0 })
+    expect(encode).toHaveBeenCalledTimes(1)
+    const args = encode.mock.calls[0][1] as string[]
+    expect(args.slice(args.indexOf('-i') + 1)).toEqual([
+      wavPath, ...(filter ? ['-af', filter] : []),
+      '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-ar', '24000', '-ac', '1', '-b:a', '96k',
+      '-write_xing', '0', '-id3v2_version', '0', '-f', 'mp3', 'pipe:1',
+    ])
+    expect(JSON.parse(await readFile(subtitlePath, 'utf8'))).toEqual({
+      version: 2, durationMs, cues: [{ part: text, start: 0, end: durationMs, kind: 'segment' }],
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test.each([
+  { control: 'rate', value: '-76%' }, { control: 'rate', value: '+100%' },
+  { control: 'pitch', value: '-100Hz' }, { control: 'pitch', value: '+100Hz' },
+  { control: 'volume', value: '-100%' }, { control: 'volume', value: '+100%' },
+  { control: 'rate', value: '1.5%' }, { control: 'pitch', value: '+5%' },
+  { control: 'volume', value: '50%,atempo=2' },
+])('rejects invalid $control $value before requesting Ming', async ({ control, value }) => {
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected Ming request'))
+  await expect(engine.synthesize('这是本地文本。', { emotion: '高兴', [control]: value })).rejects.toThrow(control)
+  expect(fetcher).not.toHaveBeenCalled()
+})
 
 test('reports loading without requesting the voice list', async () => {
   const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
@@ -56,16 +117,7 @@ test('emotional synthesis uses a neutral reference per voice per render', async 
     await Promise.all([chineseReference, englishReference, newRenderReference, generatedWav].map((file) => writeFile(file, '')))
 
     const { buffer: audio, durationMs } = silentMp3(48)
-    const childProcess = jest.requireActual<typeof ChildProcess>('node:child_process')
-    jest.spyOn(childProcess, 'spawn').mockImplementation((_command, args) => {
-      expect(args).toContain(generatedWav)
-      const child = Object.assign(new childProcess.ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() })
-      queueMicrotask(() => {
-        child.stdout.end(audio)
-        child.emit('close', 0)
-      })
-      return child
-    })
+    const encode = mockMp3Encoding(audio)
 
     const fetcher = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected Ming request'))
     for (const wav_path of [chineseReference, generatedWav, generatedWav, englishReference, generatedWav, newRenderReference, generatedWav]) {
@@ -73,7 +125,9 @@ test('emotional synthesis uses a neutral reference per voice per render', async 
     }
 
     const referenceByVoice = new Map<string, string>()
-    await expect(engine.synthesizeSegment('我们到了。', { emotion: '高兴', referenceByVoice })).resolves.toEqual({ audio, durationMs })
+    await expect(engine.synthesizeSegment('我们到了。', {
+      emotion: '高兴', rate: '-25%', pitch: '+50Hz', volume: '-20%', referenceByVoice,
+    })).resolves.toEqual({ audio, durationMs })
     await engine.synthesizeSegment('门开了。', { emotion: '中性', referenceByVoice })
     await engine.synthesizeSegment('We are here.', { voice: 'UK_George', emotion: '惊讶', referenceByVoice })
     await engine.synthesizeSegment('进来吧。', { emotion: '高兴', referenceByVoice: new Map() })
@@ -92,6 +146,10 @@ test('emotional synthesis uses a neutral reference per voice per render', async 
       chineseTts,
       emotional('进来吧。', newRenderReference, '高兴'),
     ])
+    const encodedArgs = encode.mock.calls.map(([, args]) => args as string[])
+    expect(encodedArgs).toEqual(Array.from({ length: 4 }, () => expect.arrayContaining([generatedWav])))
+    expect(encodedArgs[0][encodedArgs[0].indexOf('-af') + 1]).toBe('aresample=24000,asetrate=30000,atempo=0.6,volume=0.8')
+    for (const args of encodedArgs.slice(1)) expect(args).not.toContain('-af')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

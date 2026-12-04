@@ -13,6 +13,7 @@ import { createTaskStream, generateJson } from '../controllers/stream.controller
 import { planScript, validateScript } from '../controllers/dialogue.controller'
 import { dialogueEmotions } from '../schema/dialogue'
 import { validateJson } from '../schema/generate'
+import { azureTtsEngine } from '../tts/engines/azureTts'
 import { mingTtsEngine } from '../tts/engines/mingTts'
 import { dialogueAIAvailable } from '../services/dialogue.service'
 import dialogueTaskRoutes from './dialogueTasks.route'
@@ -49,6 +50,15 @@ router.get('/mingVoices', async (_req, res) => {
   }
 })
 
+router.get('/azureVoices', async (_req, res) => {
+  try {
+    const voices = await azureTtsEngine.getVoices()
+    res.json({ code: 200, success: true, data: { voices } })
+  } catch (error) {
+    res.status(503).json({ code: 503, success: false, message: (error as Error).message })
+  }
+})
+
 /**
  * Whether the server has its own LLM endpoint configured (OPENAI_BASE_URL + OPENAI_API_KEY
  * + MODEL_NAME). Only the model name and host are exposed — never the key. The key is lent
@@ -78,7 +88,10 @@ router.get('/download/:file', downloadAudio)
 router.post('/create', pickSchema, createTask)
 router.post('/createStream', pickSchema, createTaskStream)
 router.post('/generate', pickSchema, generateAudio)
-router.post('/generateJson', validateJson, generateJson)
+router.post('/generateJson', validateJson, (req, res, next) => {
+  // Express treats a four-argument function as error middleware.
+  void generateJson(req, res, next)
+})
 router.post('/dialogue/validate', validateScript)
 router.post('/dialogue/plan', planScript)
 router.use('/dialogue/tasks', dialogueTaskRoutes)

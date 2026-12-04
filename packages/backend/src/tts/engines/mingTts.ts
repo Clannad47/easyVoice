@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { TTS_MING_BASE_URL, TTS_MING_VOICE } from '../../config'
 import { mp3DurationMs } from '../../utils/mp3'
 import { toSpeechText } from '../../utils/numberSpeech'
+import { parseMingProsody, type MingProsody, type MingProsodyInput } from '../mingProsody'
 import type { TTSEngine, TtsOptions } from '../types'
 
 const voicesSchema = z.object({
@@ -15,8 +16,7 @@ const capabilitiesSchema = z.object({ tasks: z.array(z.string()), emotions: z.ar
 const wavSchema = z.object({ wav_path: z.string() })
 const healthSchema = z.object({ status: z.string(), loaded: z.boolean(), error: z.string().optional() })
 
-type MingSynthesisOptions = {
-  voice?: string
+type MingSynthesisOptions = Omit<TtsOptions, keyof MingProsodyInput> & MingProsodyInput & {
   signal?: AbortSignal
   emotion?: string
   referenceByVoice?: Map<string, string>
@@ -113,15 +113,23 @@ export class MingTtsEngine implements TTSEngine {
     return wavPath
   }
 
-  async synthesize(text: string, options: TtsOptions & MingSynthesisOptions): Promise<Buffer> {
-    const { signal, emotion, referenceByVoice } = options
+  async synthesize(text: string, options: MingSynthesisOptions): Promise<Buffer> {
+    const filter = prosodyFilter(parseMingProsody(options))
     const voice = options.voice || this.defaultVoice
     const spoken = toSpeechText(text).spoken
-    if (!emotion) {
-      const wavPath = await this.requestWav('/tts', { text: spoken, voice, seed: 0 }, signal)
-      return encodeMp3(wavPath, signal)
-    }
+    const { signal, emotion } = options
+    const wavPath = emotion
+      ? await this.requestEmotionalWav(spoken, voice, emotion, options)
+      : await this.requestWav('/tts', { text: spoken, voice, seed: 0 }, signal)
+    return encodeMp3(wavPath, filter, signal)
+  }
 
+  private async requestEmotionalWav(
+    text: string,
+    voice: string,
+    emotion: string,
+    { signal, referenceByVoice }: MingSynthesisOptions
+  ): Promise<string> {
     let promptWavPath = referenceByVoice?.get(voice)
     if (!promptWavPath) {
       const referenceText = /^(UK|US)_/.test(voice)
@@ -130,14 +138,13 @@ export class MingTtsEngine implements TTSEngine {
       promptWavPath = await this.requestWav('/tts', { text: referenceText, voice, seed: 0 }, signal)
       referenceByVoice?.set(voice, promptWavPath)
     }
-    const wavPath = await this.requestWav('/generate', {
+    return this.requestWav('/generate', {
       task: 'EMOTION',
-      text: spoken,
+      text,
       prompt_wav_path: promptWavPath,
       controls: { emotion },
       seed: 0,
     }, signal)
-    return encodeMp3(wavPath, signal)
   }
 
   async synthesizeSegment(text: string, options: MingSynthesisOptions) {
@@ -148,11 +155,40 @@ export class MingTtsEngine implements TTSEngine {
   }
 }
 
-async function encodeMp3(wavPath: string, signal?: AbortSignal): Promise<Buffer> {
+const MP3_SAMPLE_RATE = 24_000
+const PITCH_REFERENCE_HZ = 200
+
+function prosodyFilter({ rate, pitch, volume }: MingProsody): string | undefined {
+  if (!rate && !pitch && !volume) return undefined
+  const filters: string[] = []
+  const shiftedReference = PITCH_REFERENCE_HZ + pitch
+  if (pitch) {
+    // Normalize the unknown WAV sample rate before relabeling it to shift pitch.
+    const shiftedRate = MP3_SAMPLE_RATE * shiftedReference / PITCH_REFERENCE_HZ
+    filters.push(`aresample=${MP3_SAMPLE_RATE}`, `asetrate=${shiftedRate}`)
+  }
+  // Pitch relabeling also changes speed. Compensate while applying the requested tempo.
+  let tempo = ((100 + rate) * PITCH_REFERENCE_HZ) / (100 * shiftedReference)
+  while (tempo < 0.5) {
+    filters.push('atempo=0.5')
+    tempo *= 2
+  }
+  // Over 2x, atempo skips samples rather than blending them.
+  while (tempo > 2) {
+    filters.push('atempo=2')
+    tempo /= 2
+  }
+  if (tempo !== 1) filters.push(`atempo=${tempo}`)
+  if (volume) filters.push(`volume=${(100 + volume) / 100}`)
+  return filters.join(',')
+}
+
+async function encodeMp3(wavPath: string, filter: string | undefined, signal?: AbortSignal): Promise<Buffer> {
   // Use the same frame format as Edge and explicit pauses, with no per-segment metadata.
   const child = spawn(process.env.FFMPEG_PATH || 'ffmpeg', [
     '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe', '-f', 'wav', '-i', wavPath,
-    '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-ar', '24000', '-ac', '1', '-b:a', '96k',
+    ...(filter ? ['-af', filter] : []),
+    '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-ar', String(MP3_SAMPLE_RATE), '-ac', '1', '-b:a', '96k',
     '-write_xing', '0', '-id3v2_version', '0', '-f', 'mp3', 'pipe:1',
   ], { stdio: ['ignore', 'pipe', 'pipe'], signal })
   const chunks: Buffer[] = []
