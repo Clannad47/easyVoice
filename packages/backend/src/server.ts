@@ -19,7 +19,7 @@ const app = createApp({
   publicDir: PUBLIC_DIR,
 })
 
-app.listen(PORT, async () => {
+app.listen({ port: PORT, host: process.env.HOST }, async () => {
   await ttsPluginManager.initializeEngines()
   console.log(`Server running on port ${PORT}`)
 })
