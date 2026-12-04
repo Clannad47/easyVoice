@@ -9,6 +9,14 @@ const api = axios.create({
   timeout: 60000,
 })
 
+export interface DialogueSegment {
+  text: string
+  voice: string
+  rate: string
+  pitch: string
+  volume: string
+}
+
 export interface GenerateRequest {
   text: string
   voice?: string
@@ -135,6 +143,31 @@ export const createTaskStream = async (data: TaskRequest, signal?: AbortSignal) 
   }
   const warning = response.headers['x-generate-tts-warning'] as string | undefined
   return { stream: response.data as ReadableStream, fileId, warning }
+}
+
+export async function generateDialogue(data: DialogueSegment[], signal: AbortSignal) {
+  const response = await api.post<Blob>('/generateJson', { data }, {
+    responseType: 'blob',
+    timeout: 0,
+    signal,
+    validateStatus: () => true,
+  })
+  if (response.status !== 200) {
+    if (response.data.type.includes('application/json')) {
+      const problem = await new Response(response.data).json()
+      throw new Error(problem.message || problem.errors?.[0]?.message || '对话生成失败')
+    }
+    throw new Error('对话生成失败，请稍后重试。')
+  }
+
+  const fileId = response.headers['x-generate-tts-id']
+  if (typeof fileId !== 'string' || !response.data.size || !/\.mp3$/i.test(fileId)) {
+    throw new Error('服务未返回完整的对话音频，请重试。')
+  }
+  return {
+    audio: response.data.slice(0, response.data.size, 'audio/mpeg'),
+    file: decodeURIComponent(fileId),
+  }
 }
 
 export const downloadFile = (file: string) => `${api.defaults.baseURL}/download/${encodeURIComponent(file)}`
