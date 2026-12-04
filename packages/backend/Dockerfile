@@ -1,5 +1,5 @@
 # 使用更精简的基础镜像并添加版本标签
-FROM node:20-alpine3.19 AS builder
+FROM node:22-alpine AS builder
 
 # 设置工作目录
 WORKDIR /app
@@ -20,7 +20,7 @@ COPY src/ ./src/
 RUN pnpm run build
 
 # 多阶段构建 - 生产镜像
-FROM node:20-alpine3.19 AS production
+FROM node:22-alpine AS production
 
 WORKDIR /app
 
@@ -37,6 +37,7 @@ RUN pnpm install --prod --frozen-lockfile
 ENV NODE_ENV=production
 EXPOSE 3000
 
+RUN mkdir -p /app/audio && chown node:node /app/audio
 # 使用非 root 用户运行
 USER node
 

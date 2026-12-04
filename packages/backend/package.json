@@ -2,7 +2,7 @@
   "name": "@easy-voice/backend",
   "version": "0.0.23",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "start": "node dist/server.js",

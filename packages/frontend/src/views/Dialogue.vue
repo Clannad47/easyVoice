@@ -1,21 +1,47 @@
 <template>
   <div class="dialogue-page">
     <header class="page-heading">
-      <h1>对话配音</h1>
-      <p>给角色选音色，逐句编排台词和停顿，生成一段完整的对话。</p>
+      <div><h1>对话配音</h1><p>管理多人台本、编排角色与台词，生成配音和字幕。</p></div>
+      <div class="output-actions">
+        <el-button type="primary" native-type="button" :disabled="scriptBusy || tasksUnavailable" @click="openNameDialog('new')"><Plus :size="16" aria-hidden="true" />新建任务</el-button>
+        <el-button class="ev-ghost" native-type="button" :disabled="scriptBusy" @click="openImport"><FileUp :size="16" aria-hidden="true" />导入 JSON</el-button>
+      </div>
     </header>
 
-    <details class="panel script-tools">
-      <summary>JSON 脚本与 AI 编排</summary>
-      <div class="script-fields">
-        <p class="hint">下载当前草稿的 v1 JSON，可用作 <code>POST /api/v1/tts/generateJson</code> 的请求体。</p>
-        <div class="output-actions">
-          <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'export'" :disabled="scriptBusy" @click="exportScript">
-            下载当前草稿 JSON
-          </el-button>
-        </div>
-        <details>
-          <summary>从原文生成 AI 脚本</summary>
+    <div class="workspace">
+      <DialogueTaskList
+        :tasks="tasks" :active-id="task?.id" :disabled="scriptBusy" :loading="taskPending"
+        :unavailable="tasksUnavailable" @open="openTask" @refresh="loadTasks()"
+      />
+      <section class="workbench" aria-label="台本编辑器">
+        <section class="panel task-tools" aria-labelledby="dialogue-current-task">
+          <div class="section-heading">
+            <div class="task-heading">
+              <p class="eyebrow">当前台本</p>
+              <h2 id="dialogue-current-task" ref="taskHeading" tabindex="-1">{{ task?.title ?? '本地草稿' }}</h2>
+            </div>
+            <div class="output-actions">
+              <el-button v-if="task" class="ev-ghost" native-type="button" :disabled="scriptBusy || taskConflict" @click="openNameDialog('rename')">重命名</el-button>
+              <el-button v-if="task" class="ev-ghost" native-type="button" :disabled="!taskDirty || taskConflict || scriptBusy" @click="saveTask()">保存台本</el-button>
+              <el-button v-else class="ev-ghost" native-type="button" :disabled="scriptBusy || tasksUnavailable" @click="openNameDialog('draft')">将草稿存为任务</el-button>
+              <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'export'" :disabled="scriptBusy" @click="exportScript">导出 JSON</el-button>
+            </div>
+          </div>
+          <p v-if="task" class="hint">{{ taskStatusLabel[task.status] }} · 版本 {{ task.revision }} · {{ taskDirty ? '有未保存的修改' : '已保存' }}</p>
+          <p v-else class="hint">草稿仅存于当前浏览器；存为任务后，可从列表重新打开，也可由本地 Agent 编辑。</p>
+          <p v-if="taskPending" class="hint" role="status">正在读取或保存任务…</p>
+          <p v-else-if="taskNotice" class="hint" role="status">{{ taskNotice }}</p>
+          <div v-if="taskConflict" class="conflict">
+            <p class="error" role="alert">任务已被其他客户端修改。可导出当前编辑，或放弃本地修改并读取最新版本。</p>
+            <el-button class="ev-ghost" native-type="button" :disabled="scriptBusy" @click="reloadTask">读取服务器版本</el-button>
+          </div>
+          <p v-else-if="taskProblem" class="error" role="alert">{{ taskProblem }}</p>
+          <p v-if="!importVisible && scriptStatus" class="hint" role="status">{{ scriptStatus }}</p>
+          <p v-if="exportError" class="error" role="alert">{{ exportError }}</p>
+        </section>
+
+        <details class="panel script-tools">
+          <summary>AI 编排台本</summary>
           <div class="script-fields">
             <p v-if="aiConfigState === 'loading'" class="hint" role="status">正在检查服务器 AI 配置…</p>
             <div v-else-if="aiConfigState === 'error'" class="voice-error">
@@ -23,47 +49,25 @@
               <el-button native-type="button" @click="loadAiConfig">重试</el-button>
             </div>
             <template v-else-if="aiConfig?.available">
-              <label>
-                待编排的原文
+              <label>待编排的原文
                 <textarea v-model="sourceText" rows="4" maxlength="12000" :disabled="scriptBusy" aria-describedby="dialogue-ai-privacy" />
               </label>
-              <p id="dialogue-ai-privacy" class="hint">
-                点击编排会将原文发送给服务器配置的 AI（{{ aiConfig.model }} · {{ aiConfig.host }}），并更新下方可编辑的 JSON 预览，不会替换当前草稿或合成音频。
-              </p>
+              <p id="dialogue-ai-privacy" class="hint">原文将发送给服务器配置的 AI（{{ aiConfig.model }} · {{ aiConfig.host }}）。生成预览不会修改当前台本。</p>
               <div class="output-actions">
-                <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'plan'" :disabled="scriptBusy || !sourceText.trim()" @click="prepareWithAI">
-                  用 AI 编排预览
-                </el-button>
+                <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'plan'" :disabled="scriptBusy || !sourceText.trim()" @click="prepareWithAI">生成台本预览</el-button>
               </div>
             </template>
-            <p v-else class="hint">服务器尚未配置 AI 编排。你仍可手动编辑草稿或导入 JSON 脚本。</p>
+            <p v-else class="hint">服务器尚未配置 AI 编排。可以手动编辑或导入 JSON。</p>
+            <p v-if="aiScriptError" class="error" role="alert">{{ aiScriptError }}</p>
           </div>
         </details>
-        <label>
-          选择 JSON 脚本文件（可选）
-          <input type="file" accept=".json,application/json" :disabled="scriptBusy" aria-describedby="dialogue-script-help" @change="previewScriptFile" />
-        </label>
-        <label>
-          JSON 脚本预览 / 导入
-          <textarea ref="previewInput" v-model="scriptPreview" class="script-json" rows="8" spellcheck="false" :disabled="scriptBusy" aria-describedby="dialogue-script-help" @input="clearScriptFeedback" />
-        </label>
-        <p id="dialogue-script-help" class="hint">可打开文件、粘贴 v1 JSON 或编辑 AI 预览。只有点击验证且验证通过后，脚本才会替换当前草稿中的所有角色和台词。</p>
-        <div class="output-actions">
-          <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'replace'" :disabled="scriptBusy || !scriptPreview.trim()" @click="replaceFromPreview">
-            验证并替换当前草稿
-          </el-button>
-        </div>
-        <p v-if="scriptStatus" class="hint" role="status">{{ scriptStatus }}</p>
-        <p v-if="scriptError" class="error" role="alert">{{ scriptError }}</p>
-      </div>
-    </details>
 
     <form @submit.prevent="generate">
       <div class="editor">
         <section class="panel" aria-labelledby="dialogue-roles">
           <div class="section-heading">
             <h2 id="dialogue-roles" ref="rolesHeading" tabindex="-1">角色</h2>
-            <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="store.addRole()">
+            <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="addRole">
               <Plus :size="16" aria-hidden="true" />添加角色
             </el-button>
           </div>
@@ -80,7 +84,7 @@
             <legend>{{ role.name.trim() || `角色 ${index + 1}` }}</legend>
             <label>
               角色名称
-              <input v-model="role.name" type="text" maxlength="40" />
+              <input :id="`dialogue-role-${role.id}`" v-model="role.name" type="text" maxlength="40" />
             </label>
             <div class="field">
               <label :for="`dialogue-voice-${role.id}`">音色</label>
@@ -164,7 +168,7 @@
             </div>
             <label>
               台词内容
-              <textarea v-model="line.text" rows="2" required />
+              <textarea :id="`dialogue-line-${line.id}`" v-model="line.text" rows="3" required />
             </label>
             <div class="line-actions">
               <el-button
@@ -184,7 +188,7 @@
               >删除</el-button>
             </div>
           </fieldset>
-          <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="store.addLine()">
+          <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="addLine">
             <Plus :size="16" aria-hidden="true" />添加台词
           </el-button>
         </section>
@@ -194,34 +198,83 @@
         <div class="section-heading">
           <h2 id="dialogue-output">音频输出</h2>
           <div class="output-actions">
-            <el-button type="primary" native-type="submit" :loading="busy" :disabled="scriptBusy">生成对话</el-button>
+            <el-button type="primary" native-type="submit" :loading="busy" :disabled="scriptBusy || task?.status === 'generating' || taskConflict">生成对话</el-button>
             <el-button v-if="busy" class="ev-ghost" native-type="button" @click="cancel">取消生成</el-button>
           </div>
         </div>
         <p v-if="status" class="hint" role="status">{{ status }}</p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <p v-else-if="!result && !busy" class="hint">编辑完台词后，点击生成对话。生成后的音频和字幕会显示在这里。</p>
+        <p v-if="task?.message && !busy" class="hint" role="status">{{ task.message }}</p>
         <div v-if="result" class="result">
-          <p class="hint">最近一次生成的对话</p>
+          <p class="hint">最近一次生成的对话<span v-if="task && (task.generatedRevision !== task.revision || taskDirty)"> · 台本已更新，此音频对应旧版本</span></p>
           <audio :key="result.url" :src="result.url" controls preload="metadata" aria-label="试听对话" />
           <div class="output-actions">
-            <a class="download" :href="result.url" :download="result.file">下载 MP3</a>
+            <a class="download" :href="downloadFile(result.file)" :download="result.file">下载 MP3</a>
             <a class="download" :href="downloadFile(result.file.replace(/\.mp3$/i, '.srt'))">下载 SRT</a>
           </div>
         </div>
-        <p class="hint">草稿自动保存在当前浏览器。</p>
+        <p class="hint">{{ task ? '保存台本可保留修改，生成前也会保存。' : '未保存为任务的草稿仅保存在当前浏览器。' }}</p>
       </section>
     </form>
+      </section>
+    </div>
+
+    <DialogueTaskNameDialog
+      :visible="!!naming" :heading="naming === 'rename' ? '重命名任务' : naming === 'import' ? '将脚本导入为新任务' : '新建台本任务'"
+      :initial-title="suggestedTitle" :submit-label="naming === 'rename' ? '保存名称' : '创建任务'"
+      :description="naming === 'import' ? '将创建独立任务，不会覆盖原任务的已保存内容。' : undefined"
+      :pending="taskPending" :error="taskProblem" @close="closeNameDialog" @submit="submitName"
+    />
+    <el-dialog v-model="importVisible" title="导入 JSON 台本" width="min(94vw, 680px)" :close-on-click-modal="false" @close="closeImport">
+      <div class="script-fields">
+        <p class="hint">上传 v1 JSON 文件或粘贴内容。先校验和预览，再决定创建任务或替换当前台本。</p>
+        <label>选择 JSON 文件
+          <input type="file" accept=".json,application/json" :disabled="scriptBusy" @change="previewScriptFile" />
+        </label>
+        <label>JSON 内容
+          <textarea v-model="scriptPreview" class="script-json" rows="6" spellcheck="false" :disabled="scriptBusy" @input="clearScriptFeedback" />
+        </label>
+        <div class="output-actions">
+          <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'validate'" :disabled="scriptBusy || !scriptPreview.trim()" @click="validatePreview">校验并预览</el-button>
+        </div>
+        <p v-if="scriptError" class="error" role="alert">{{ scriptError }}</p>
+        <section v-if="validatedScript" class="import-preview" aria-label="台本预览">
+          <h3>台本预览 · {{ validatedScript.roles.length }} 个角色 · {{ validatedScript.lines.length }} 句</h3>
+          <ul class="preview-roles">
+            <li v-for="role in validatedScript.roles" :key="role.id">{{ role.name || '未命名角色' }} · {{ role.voice || '未选音色' }}</li>
+          </ul>
+          <ol class="preview-lines">
+            <li v-for="(line, index) in validatedScript.lines.slice(0, 5)" :key="index">
+              <strong>{{ previewNames.get(line.roleId) || '未命名角色' }}</strong>：{{ line.text || '（空白台词）' }}
+              <span v-if="line.emotion || line.pauseBeforeMs || line.pauseAfterMs" class="hint">
+                {{ [line.emotion, line.pauseBeforeMs ? `句前 ${line.pauseBeforeMs / 1000} 秒` : '', line.pauseAfterMs ? `句后 ${line.pauseAfterMs / 1000} 秒` : ''].filter(Boolean).join(' · ') }}
+              </span>
+            </li>
+          </ol>
+          <p v-if="validatedScript.lines.length > 5" class="hint">仅展示前 5 句，导入时会保留全部台词。</p>
+          <div class="output-actions">
+            <el-button type="primary" native-type="button" :disabled="scriptBusy || tasksUnavailable" @click="beginImportTask">导入为新任务</el-button>
+            <el-button class="ev-ghost" native-type="button" :disabled="scriptBusy" @click="replaceFromPreview">替换当前台本</el-button>
+          </div>
+        </section>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { ArrowDown, ArrowUp, Plus } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
+import { ArrowDown, ArrowUp, FileUp, Plus } from 'lucide-vue-next'
+import DialogueTaskList from '@/components/DialogueTaskList.vue'
+import DialogueTaskNameDialog from '@/components/DialogueTaskNameDialog.vue'
 import {
-  downloadFile, generateDialogue, getLlmConfig, getMingVoices, getVoiceList, planDialogue, validateDialogueScript,
+  downloadFile, generateDialogue, generateDialogueTask, getLlmConfig, getMingVoices, getVoiceList, planDialogue, validateDialogueScript,
   type DialogueScript, type LlmServerConfig, type MingVoiceCatalog,
 } from '@/api/tts'
 import { useDialogueStore } from '@/stores/dialogue'
+import { taskStatusLabel, useDialogueTasks } from '@/stores/dialogueTasks'
 import { buildDialogueScript, dialogueRoleEngine, dialogueRoleVoice, type DialogueRole } from '@/utils/dialogue'
 import { friendlyVoiceName } from '@/utils/format'
 import { mapZHVoiceName } from '@/utils'
@@ -233,6 +286,17 @@ const prosodyFields = [
 ] as const
 
 const store = useDialogueStore()
+const {
+  task, tasks, draft, pending: taskPending, dirty: taskDirty, conflict: taskConflict,
+  problem: taskProblem, notice: taskNotice, load: loadTasks, create: createTask, save: saveTask,
+  reload: reloadTask, refreshCurrent: refreshTask, unavailable: tasksUnavailable,
+} = useDialogueTasks()
+
+async function openTask(id: string) {
+  if (id === task.value?.id) return
+  await loadTasks(id, true)
+  if (task.value?.id === id) taskHeading.value?.focus()
+}
 const usedRoles = computed(() => new Set(store.lines.map((line) => line.roleId)))
 const catalogOptions = shallowRef<{ label: string; value: string }[]>([])
 const mingCatalog = shallowRef<MingVoiceCatalog>()
@@ -269,7 +333,10 @@ const voiceError = ref(false)
 const busy = ref(false)
 const status = ref('')
 const error = ref('')
-const result = ref<{ file: string; url: string }>()
+const localResult = shallowRef<{ file: string; url: string }>()
+const result = computed(() => task.value
+  ? task.value.file ? { file: task.value.file, url: downloadFile(task.value.file) } : undefined
+  : localResult.value)
 let active: AbortController | undefined
 const aiConfig = shallowRef<LlmServerConfig>()
 const aiConfigState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -277,13 +344,26 @@ const sourceText = ref('')
 const scriptPreview = ref('')
 const scriptStatus = ref('')
 const scriptError = ref('')
-type ScriptAction = 'export' | 'file' | 'plan' | 'replace'
+const aiScriptError = ref('')
+const exportError = ref('')
+type ScriptAction = 'export' | 'file' | 'plan' | 'validate' | 'replace'
 const scriptAction = ref<ScriptAction>()
-const scriptBusy = computed(() => busy.value || !!scriptAction.value)
-const editorLocked = computed(() => busy.value || scriptAction.value === 'replace')
-const previewInput = ref<HTMLTextAreaElement>()
+const scriptBusy = computed(() => busy.value || !!scriptAction.value || taskPending.value)
+const editorLocked = computed(() => taskPending.value || busy.value || scriptAction.value === 'replace')
+const importVisible = ref(false)
+const validatedScript = shallowRef<DialogueScript>()
+const previewNames = computed(() => new Map(validatedScript.value?.roles.map(({ id, name }) => [id, name])))
+const importedTitle = ref('')
+const importCandidate = shallowRef<DialogueScript>()
+const naming = ref<'new' | 'draft' | 'rename' | 'import'>()
+const suggestedTitle = ref('')
+const taskHeading = ref<HTMLHeadingElement>()
 const rolesHeading = ref<HTMLHeadingElement>()
 let activeScript: AbortController | undefined
+watch(() => task.value?.id, () => {
+  status.value = ''
+  error.value = ''
+})
 
 async function loadVoices() {
   loadingVoices.value = true
@@ -325,9 +405,73 @@ function currentScript() {
   return buildDialogueScript(store.roles, store.lines)
 }
 
+async function addRole() {
+  store.addRole()
+  const role = store.roles.at(-1)!
+  await nextTick()
+  document.getElementById(`dialogue-role-${role.id}`)?.focus()
+}
+
+async function addLine() {
+  store.addLine()
+  const line = store.lines.at(-1)!
+  await nextTick()
+  document.getElementById(`dialogue-line-${line.id}`)?.focus()
+}
+
+function openNameDialog(action: 'new' | 'draft' | 'rename' | 'import') {
+  taskProblem.value = ''
+  suggestedTitle.value = action === 'rename' ? task.value?.title ?? '' : action === 'import' ? importedTitle.value : ''
+  naming.value = action
+}
+
+async function submitName(name: string) {
+  const action = naming.value
+  if (!action) return
+  const entry = action === 'rename' ? await saveTask(name) : await createTask(
+    name, action === 'draft' ? draft.value : action === 'import' ? importCandidate.value : undefined,
+    action === 'draft'
+  )
+  if (!entry) return
+  naming.value = undefined
+  importCandidate.value = undefined
+  await nextTick()
+  taskHeading.value?.focus()
+}
+
+function closeNameDialog() {
+  if (naming.value === 'import') importVisible.value = true
+  naming.value = undefined
+  taskProblem.value = ''
+}
+
+function openImport() {
+  resetImport()
+  importVisible.value = true
+}
+
+function resetImport() {
+  if (scriptAction.value === 'file' || scriptAction.value === 'validate') activeScript?.abort()
+  scriptPreview.value = ''
+  importedTitle.value = ''
+  clearScriptFeedback()
+}
+
+function closeImport() {
+  if (naming.value !== 'import') resetImport()
+}
+
+function beginImportTask() {
+  if (!validatedScript.value) return
+  importCandidate.value = validatedScript.value
+  importVisible.value = false
+  openNameDialog('import')
+}
+
 function clearScriptFeedback() {
   scriptError.value = ''
   scriptStatus.value = ''
+  validatedScript.value = undefined
 }
 
 async function runScriptAction(action: ScriptAction, request: (signal: AbortSignal) => Promise<void>) {
@@ -335,13 +479,13 @@ async function runScriptAction(action: ScriptAction, request: (signal: AbortSign
   const run = new AbortController()
   activeScript = run
   scriptAction.value = action
-  clearScriptFeedback()
   try {
     await request(run.signal)
     return !run.signal.aborted
   } catch (err) {
     if (run.signal.aborted) return
-    scriptError.value = err instanceof Error ? err.message : '脚本操作失败，请重试。'
+    const feedback = action === 'plan' ? aiScriptError : action === 'export' ? exportError : scriptError
+    feedback.value = err instanceof Error ? err.message : '脚本操作失败，请重试。'
   } finally {
     if (activeScript === run) {
       activeScript = undefined
@@ -351,16 +495,14 @@ async function runScriptAction(action: ScriptAction, request: (signal: AbortSign
 }
 
 function prepareWithAI() {
+  aiScriptError.value = ''
+  resetImport()
   void runScriptAction('plan', async (signal) => {
     const script = await planDialogue(sourceText.value.trim(), signal)
     if (signal.aborted) return
     scriptPreview.value = JSON.stringify(script, null, 2)
-    scriptStatus.value = 'AI 预览已就绪。请检查或编辑 JSON，确认后再替换当前草稿。'
-  }).then(async (ready) => {
-    if (ready) {
-      await nextTick()
-      previewInput.value?.focus()
-    }
+    validatedScript.value = script
+    importVisible.value = true
   })
 }
 
@@ -369,6 +511,9 @@ function previewScriptFile(event: Event) {
   const file = input.files?.[0]
   if (!file) return
   input.value = ''
+  clearScriptFeedback()
+  scriptPreview.value = ''
+  importedTitle.value = file.name.replace(/\.json$/i, '').slice(0, 120)
   void runScriptAction('file', async (signal) => {
     let text: string
     try {
@@ -377,28 +522,43 @@ function previewScriptFile(event: Event) {
       throw new Error('无法读取所选文件，请重试或粘贴 JSON 内容。')
     }
     if (signal.aborted) return
-    scriptPreview.value = text
-    scriptStatus.value = '文件已载入预览，当前草稿未更改。'
+    scriptPreview.value = text.replace(/^\uFEFF/, '')
+    await parsePreview(signal)
   })
 }
 
+async function parsePreview(signal: AbortSignal) {
+  let value: unknown
+  try {
+    value = JSON.parse(scriptPreview.value.replace(/^\uFEFF/, ''))
+  } catch {
+    throw new Error('JSON 格式不正确，请修正后再校验。')
+  }
+  const script = await validateDialogueScript(value, signal, 'draft')
+  if (!signal.aborted) validatedScript.value = script
+}
+
+function validatePreview() {
+  clearScriptFeedback()
+  void runScriptAction('validate', parsePreview)
+}
+
 function replaceFromPreview() {
+  const script = validatedScript.value
+  if (!script) return
   void runScriptAction('replace', async (signal) => {
-    let value: unknown
     try {
-      value = JSON.parse(scriptPreview.value)
+      await ElMessageBox.confirm('当前角色和台词会被替换。确认后可继续编辑，保存时才会更新任务。', '替换当前台本？', {
+        type: 'warning', confirmButtonText: '替换台本', cancelButtonText: '取消',
+      })
     } catch {
-      throw new Error('JSON 格式不正确，请修正后再验证。')
+      return
     }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('请粘贴包含 version、roles 和 lines 的 v1 JSON 对象。')
-    }
-    const script = await validateDialogueScript(value, signal)
     if (signal.aborted) return
     store.replaceDraft(script)
     status.value = ''
     error.value = ''
-    scriptStatus.value = '当前草稿已替换，可继续编辑角色和台词。'
+    importVisible.value = false
     await nextTick()
     rolesHeading.value?.focus()
   })
@@ -406,12 +566,14 @@ function replaceFromPreview() {
 
 function exportScript() {
   void runScriptAction('export', async (signal) => {
-    const script = await validateDialogueScript(currentScript(), signal)
+    exportError.value = ''
+    const script = await validateDialogueScript(draft.value, signal, 'draft')
     if (signal.aborted) return
     const url = URL.createObjectURL(new Blob([JSON.stringify(script, null, 2)], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url
-    link.download = 'easyvoice-dialogue.json'
+    const name = (task.value?.title ?? 'easyvoice-dialogue').replace(/[\\/:*?"<>|]/g, '-').trim()
+    link.download = `${name || 'easyvoice-dialogue'}.json`
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     scriptStatus.value = '已发起 JSON 下载。'
@@ -423,10 +585,15 @@ function cancel() {
   active = undefined
   busy.value = false
   status.value = '已取消生成。'
+  void refreshTask()
 }
 
 async function generate() {
   if (scriptBusy.value) return
+  if (!task.value && !tasksUnavailable.value) {
+    openNameDialog('draft')
+    return
+  }
   error.value = ''
   status.value = ''
   let script: DialogueScript
@@ -442,14 +609,29 @@ async function generate() {
   busy.value = true
   status.value = '正在合成对话，完成后即可试听。'
   try {
-    const { audio, file } = await generateDialogue(script, run.signal)
+    if (tasksUnavailable.value && !task.value) {
+      const { audio, file } = await generateDialogue(script, run.signal)
+      if (active !== run) return
+      if (localResult.value) URL.revokeObjectURL(localResult.value.url)
+      localResult.value = { file, url: URL.createObjectURL(audio) }
+      status.value = '对话已生成。'
+      return
+    }
+    const saved = await saveTask()
+    if (!saved || active !== run) {
+      if (active === run) status.value = ''
+      return
+    }
+    await generateDialogueTask(saved.id, saved.revision, run.signal)
     if (active !== run) return
-    if (result.value) URL.revokeObjectURL(result.value.url)
-    result.value = { file, url: URL.createObjectURL(audio) }
+    await refreshTask(true)
+    if (active !== run) return
+    if (task.value?.status !== 'completed') throw new Error(task.value?.message || '无法确认生成已完成，请刷新任务。')
     status.value = '对话已生成。'
   } catch (err) {
     if (active !== run) return
     status.value = ''
+    void refreshTask()
     error.value = err instanceof Error ? err.message : '生成失败，请重试。'
   } finally {
     if (active === run) {
@@ -459,15 +641,25 @@ async function generate() {
   }
 }
 
+function handleSaveShortcut(event: KeyboardEvent) {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's' || importVisible.value || naming.value) return
+  if (scriptBusy.value || tasksUnavailable.value) return
+  event.preventDefault()
+  if (task.value) void saveTask()
+  else openNameDialog('draft')
+}
+
 onMounted(() => {
   void loadVoices()
   void loadAiConfig()
+  window.addEventListener('keydown', handleSaveShortcut)
 })
 onBeforeUnmount(() => {
   active?.abort()
   active = undefined
   activeScript?.abort()
-  if (result.value) URL.revokeObjectURL(result.value.url)
+  window.removeEventListener('keydown', handleSaveShortcut)
+  if (localResult.value) URL.revokeObjectURL(localResult.value.url)
 })
 </script>
 
@@ -477,7 +669,16 @@ onBeforeUnmount(() => {
   margin: 0 auto;
   padding: clamp(24px, 5vw, 52px) 0 40px;
 }
-.page-heading { margin-bottom: 24px; }
+.page-heading { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+.workspace, .workbench { display: grid; gap: 16px; align-items: start; min-width: 0; }
+@media @bp-desktop {
+  .workspace { grid-template-columns: minmax(220px, 1fr) minmax(0, 3.4fr); }
+  .workspace > aside { position: sticky; top: calc(var(--ev-header-h) + 12px); }
+}
+.task-heading { min-width: 0; }
+.task-heading h2 { overflow-wrap: anywhere; }
+.eyebrow { font-size: 13px; color: var(--ev-muted); margin-bottom: 2px; }
+.conflict { display: grid; gap: 8px; justify-items: start; }
 h1 { margin: 0 0 8px; font-size: clamp(28px, 4vw, 36px); }
 h2 { margin: 0; font-size: 18px; }
 p { margin: 0; }
@@ -494,10 +695,18 @@ p { margin: 0; }
   border: 1px solid var(--ev-border);
   border-radius: var(--ev-radius);
 }
-.script-tools { margin-bottom: 16px; }
+.task-tools { display: grid; gap: 8px; }
+.task-tools .section-heading { margin-bottom: 0; }
 .script-tools > summary { font-weight: 600; }
 .script-fields { display: grid; gap: 12px; }
 .script-json { font-family: monospace; }
+.import-preview { padding: 12px; border: 1px solid var(--ev-border); border-radius: var(--ev-radius); overflow-wrap: anywhere; }
+.import-preview h3 { margin: 0 0 8px; font-size: 15px; }
+.preview-roles { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 10px; list-style: none; }
+.preview-roles li { border: 1px solid var(--ev-border); border-radius: 6px; padding: 3px 8px; }
+.preview-lines { display: grid; gap: 8px; margin: 0 0 12px; padding-inline-start: 24px; }
+.preview-lines .hint { display: block; }
+.import-preview .output-actions { margin-top: 12px; }
 .emotion-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .section-heading, .role-actions, .line-actions, .output-actions, .voice-error {
   display: flex;
@@ -537,6 +746,7 @@ textarea { resize: vertical; }
 input:disabled, select:disabled, textarea:disabled { background: var(--ev-bg); }
 summary { min-height: var(--ev-touch); line-height: var(--ev-touch); cursor: pointer; }
 .line-controls, .prosody { display: grid; gap: 8px; }
+.editor select { text-overflow: ellipsis; }
 .line-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media @bp-phone {
   .line-controls { grid-template-columns: minmax(0, 1fr); }
@@ -544,8 +754,10 @@ summary { min-height: var(--ev-touch); line-height: var(--ev-touch); cursor: poi
 .prosody { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .line-actions { justify-content: flex-end; }
 .output { margin-top: 16px; }
+#dialogue-current-task, #dialogue-roles, textarea { scroll-margin-top: calc(var(--ev-header-h) + 12px); }
 .output > p + p { margin-top: 8px; }
 .result { display: grid; gap: 8px; margin: 12px 0; }
+.download { color: var(--ev-accent-active); }
 audio { width: 100%; max-width: 560px; }
 .download { display: inline-flex; min-height: var(--ev-touch); align-items: center; padding: 0 8px; }
 .error, .voice-error { color: var(--ev-danger); }

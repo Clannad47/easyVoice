@@ -49,6 +49,25 @@ function prosody(value: number | '' | undefined, label: string) {
   return value
 }
 
+export function buildDialogueDraft(roles: DialogueRole[], lines: DialogueLine[]): DialogueScript {
+  return {
+    version: 1,
+    roles: roles.map((role) => ({
+      id: String(role.id), name: role.name, voice: dialogueRoleVoice(role), engine: dialogueRoleEngine(role),
+      rate: role.rate === '' ? undefined : role.rate,
+      pitch: role.pitch === '' ? undefined : role.pitch,
+      volume: role.volume === '' ? undefined : role.volume,
+    })),
+    lines: lines.map((line) => ({
+      roleId: String(line.roleId), text: line.text, emotion: line.emotion || undefined,
+      pauseBeforeMs: line.pauseBeforeSeconds === '' || line.pauseBeforeSeconds === undefined
+        ? undefined : Math.round(line.pauseBeforeSeconds * 1000),
+      pauseAfterMs: line.pauseSeconds === '' || line.pauseSeconds === undefined
+        ? undefined : Math.round(line.pauseSeconds * 1000),
+    })),
+  }
+}
+
 export function buildDialogueScript(roles: DialogueRole[], lines: DialogueLine[]): DialogueScript {
   const roleById = new Map(roles.map((role) => [role.id, role]))
   const scriptLines = lines.map((line, index) => {
