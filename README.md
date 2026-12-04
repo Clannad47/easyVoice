@@ -92,6 +92,14 @@ pnpm start
 
 ## 高级
 
+### 本地 Ming 语音合成
+
+在同一台 Mac 上启动 [Ming TTS](https://github.com/sbusso/ming-tts-serve/blob/v0.2.0/API.md) 和 EasyVoice 后端，确认 Ming 的 `/health` 返回 `loaded: true`，并让 `ffmpeg` 位于 `PATH`（或设置 `FFMPEG_PATH`）。两者须能访问同一份 WAV 输出路径；通常直接运行原生后端，不使用 Docker。
+
+在「文本转语音」选 **Ming 本地**，或在「对话配音」为角色选标有 **Ming 本地** 的音色。音色由 Ming 的 `/voices` 提供，默认「灵小柔」，可用 `TTS_MING_VOICE` 修改；服务地址默认 `http://127.0.0.1:8765`，可用 `TTS_MING_BASE_URL` 修改。
+
+API 请求加上 `"engine":"ming"`，`voice` 填音色 ID（省略则使用默认音色）。`/generateJson` 按条目选引擎。Ming 不需要 API Key，与「AI 推荐」互斥；合成失败直接报错，不会把文本改发 Edge。EasyVoice 提供 MP3 和按段计时的 SRT；Ming 模式不提供语速、音调或音量调节。
+
 ### 插入停顿（静音）
 
 在文本里写停顿标记，会在该位置插入**真实静音**（不是用省略号凑），字幕时间轴会同步顺延，SRT 里也不会出现标记文字。单个停顿最长 30 秒。

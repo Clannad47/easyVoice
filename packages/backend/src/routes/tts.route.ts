@@ -11,16 +11,34 @@ import { pickSchema } from '../controllers/pick.controller'
 import { ttsPluginManager } from '../tts/pluginManager'
 import { createTaskStream, generateJson } from '../controllers/stream.controller'
 import { validateJson } from '../schema/generate'
+import { mingTtsEngine } from '../tts/engines/mingTts'
 
 const router = Router()
 
-router.get('/engines', (req, res) => {
-  const engines = ttsPluginManager.getAllEngines().map((engine) => ({
-    name: engine.name,
-    languages: engine.getSupportedLanguages(),
-    voices: engine.getVoiceOptions?.() || [],
-  }))
-  res.json(engines)
+router.get('/engines', async (_req, res, next) => {
+  try {
+    const engines = await Promise.all(ttsPluginManager.getAllEngines().map(async (engine) => ({
+      name: engine.name,
+      languages: await engine.getSupportedLanguages(),
+      voices: await engine.getVoiceOptions?.().catch((err) => {
+        if (engine !== mingTtsEngine) throw err
+        // A stopped local engine must not block discovery of the other engines.
+        return []
+      }) ?? [],
+    })))
+    res.json(engines)
+  } catch (err) {
+    next(err)
+  }
+})
+
+router.get('/mingVoices', async (_req, res) => {
+  try {
+    const voices = await mingTtsEngine.getVoices()
+    res.json({ code: 200, success: true, data: { voices, defaultVoice: mingTtsEngine.defaultVoice } })
+  } catch (err) {
+    res.status(503).json({ code: 503, success: false, message: (err as Error).message })
+  }
 })
 
 /**

@@ -12,6 +12,7 @@ const api = axios.create({
 export interface DialogueSegment {
   text: string
   voice: string
+  engine?: 'ming'
   rate: string
   pitch: string
   volume: string
@@ -20,8 +21,10 @@ export interface DialogueSegment {
 export interface GenerateRequest {
   text: string
   voice?: string
+  engine?: 'ming'
   rate?: string
   pitch?: string
+  volume?: string
   useLLM?: boolean
   openaiBaseUrl?: string
   openaiKey?: string
@@ -77,6 +80,19 @@ export const getVoiceList = async () => {
   return response.data
 }
 
+export interface MingVoiceCatalog {
+  voices: { id: string; name: string; language: string }[]
+  defaultVoice: string
+}
+
+export const getMingVoices = async () => {
+  const { data } = await api.get<ResponseWrapper<MingVoiceCatalog>>('/mingVoices', {
+    validateStatus: () => true,
+  })
+  if (!data.success || !data.data) throw new Error(data.message || 'Ming 音色加载失败，请重试。')
+  return data.data
+}
+
 export interface LlmServerConfig {
   available: boolean
   model: string
@@ -89,7 +105,10 @@ export const getLlmConfig = async () => {
 }
 
 export const generateTTS = async (data: GenerateRequest, signal?: AbortSignal) => {
-  const response = await api.post<ResponseWrapper<GenerateResponse>>('/generate', data, { signal })
+  const response = await api.post<ResponseWrapper<GenerateResponse>>('/generate', data, {
+    signal,
+    timeout: data.engine === 'ming' ? 0 : api.defaults.timeout,
+  })
   if (response.data?.code !== 200 || !response.data?.success) {
     throw new Error(response.data?.message || '生成语音失败')
   }
@@ -110,7 +129,7 @@ export const createTask = async (data: TaskRequest) => {
   return response.data
 }
 
-export const createTaskStream = async (data: TaskRequest, signal?: AbortSignal) => {
+export const createTaskStream = async (data: GenerateRequest, signal?: AbortSignal) => {
   const response = await api.post<ReadableStream | ResponseWrapper<GenerateResponse>>(
     `/createStream`,
     data,

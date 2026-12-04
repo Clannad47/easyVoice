@@ -37,7 +37,8 @@
                 placeholder="选择音色"
               />
             </div>
-            <details>
+            <p v-if="isMingVoice(role.voice)" class="hint">Ming 本地音色不支持韵律调节。</p>
+            <details v-else>
               <summary>语速、音调、音量</summary>
               <div class="prosody">
                 <label v-for="field in prosodyFields" :key="field.key">
@@ -137,9 +138,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ArrowDown, ArrowUp, Plus } from 'lucide-vue-next'
-import { downloadFile, generateDialogue, getVoiceList } from '@/api/tts'
+import { downloadFile, generateDialogue, getMingVoices, getVoiceList } from '@/api/tts'
 import { useDialogueStore } from '@/stores/dialogue'
-import { buildDialogueSegments } from '@/utils/dialogue'
+import { buildDialogueSegments, isMingVoice, MING_VOICE_PREFIX } from '@/utils/dialogue'
 import { friendlyVoiceName } from '@/utils/format'
 import { mapZHVoiceName } from '@/utils'
 
@@ -164,11 +165,19 @@ async function loadVoices() {
   loadingVoices.value = true
   voiceError.value = false
   try {
-    const { data } = await getVoiceList()
-    voiceOptions.value = (data ?? []).map(({ Name, Gender }) => ({
+    const [{ data }, mingCatalog] = await Promise.all([
+      getVoiceList(),
+      getMingVoices().catch(() => undefined),
+    ])
+    const edgeOptions = (data ?? []).map(({ Name, Gender }) => ({
       value: Name,
       label: `${friendlyVoiceName(Name, Gender, mapZHVoiceName(Name))} · ${Name}`,
     }))
+    const mingOptions = (mingCatalog?.voices ?? []).map(({ id, name }) => ({
+      value: MING_VOICE_PREFIX + id,
+      label: `${name} · Ming 本地`,
+    }))
+    voiceOptions.value = [...edgeOptions, ...mingOptions]
     voiceError.value = !voiceOptions.value.length
   } catch {
     voiceError.value = true

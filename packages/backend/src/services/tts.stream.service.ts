@@ -7,9 +7,10 @@ import { ensureDir, generateId, getLangConfig, safeRunWithRetry, streamToRespons
 import fs from 'fs/promises'
 import { planSpeech, preprocessTextForTts, SpeechUnit } from './textNormalize'
 import { generateSingleVoiceBuffer, generateSingleVoiceStream } from './edge-tts.service'
+import { synthesizeMingSegment } from './ming-tts.service'
+import { mingTtsEngine } from '../tts/engines/mingTts'
 import { silentMp3 } from '../utils/mp3'
 import { toSegmentDoc } from '../utils/subtitle'
-import { EdgeSchema } from '../schema/generate'
 import audioCacheInstance from './audioCache.service'
 import taskManager, { Task } from '../utils/taskManager'
 import { buildSrtFromSegments, removeDirQuiet, segmentSubtitlePath } from './subtitle.service'
@@ -21,6 +22,7 @@ import {
   formatLlmSegments,
   isEnglishVoiceMismatch,
   LlmConfig,
+  SynthesisParams,
   unitsToCast,
 } from './tts.shared'
 
@@ -28,31 +30,31 @@ import {
 const cleanupTmp = (dir: string) =>
   process.env.KEEP_TTS_TMP === 'true' ? Promise.resolve() : removeDirQuiet(dir)
 
-type StreamParams = Required<EdgeSchema> & { llm?: LlmConfig }
-
 /**
  * 流式生成文本转语音 (TTS) 的音频和字幕
  */
-export async function generateTTSStream(params: StreamParams, task: Task) {
+export async function generateTTSStream(params: SynthesisParams, task: Task) {
   const res = task.context?.res
   try {
-    const { pitch, voice, rate, volume, useLLM } = params
+    const { pitch, rate, volume, useLLM } = params
+    const engine = params.engine === 'ming' ? mingTtsEngine.name : undefined
+    const voice = params.voice || (engine ? mingTtsEngine.defaultVoice : '')
     // `text` keeps pause markers (part of the cache identity); `spoken` is it without markers
     const text = params.text
     const spoken = preprocessTextForTts(text)
-    const segment: Segment = { id: generateId(useLLM ? 'aigen-' : voice, spoken), text: spoken }
-    const { lang, voiceList } = await getLangConfig(segment.text)
+    const segment: Segment = { id: generateId(engine || (useLLM ? 'aigen-' : voice), spoken), text: spoken }
+    const { lang, voiceList } = engine ? { lang: '', voiceList: [] } : await getLangConfig(segment.text)
     task.context!.segment = segment
     task.context!.lang = lang
     task.context!.voiceList = voiceList
 
-    if (!useLLM && isEnglishVoiceMismatch(lang, voice, segment.text)) {
+    if (!engine && !useLLM && isEnglishVoiceMismatch(lang, voice, segment.text)) {
       res?.status(400).send({ code: 400, success: false, message: ErrorMessages.ENG_MODEL_INVALID_TEXT })
       task.endTask?.(task.id)
       return
     }
 
-    const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume })
+    const cacheKey = taskManager.generateTaskId({ text, pitch, voice, rate, volume, engine })
     const cache = !useLLM ? await audioCacheInstance.getAudio(cacheKey) : null
     if (cache) {
       logger.info(`Cache hit: ${voice} ${text.slice(0, 10)}`)
@@ -77,7 +79,7 @@ export async function generateTTSStream(params: StreamParams, task: Task) {
         () => state.warning
       )
     } else {
-      await streamSegments(task, fromList(unitsToCast(units, { voice, rate, pitch, volume })))
+      await streamSegments(task, fromList(unitsToCast(units, { voice, rate, pitch, volume, engine })))
     }
   } catch (err) {
     failStream(task, err as Error)
@@ -89,13 +91,13 @@ export async function generateTTSStream(params: StreamParams, task: Task) {
  * as plain text (pause markers, code-like numbers) and oversized items are split, so one
  * long item can no longer exceed Edge's 10-minute-per-request limit (#62).
  */
-export function planJsonItems(items: Required<EdgeSchema>[]): CastSegment[] {
-  return items.flatMap(({ text, voice, rate, pitch, volume }) =>
-    unitsToCast(planSpeech(text), { voice, rate, pitch, volume })
+export function planJsonItems(items: SynthesisParams[]): CastSegment[] {
+  return items.flatMap(({ text, voice, rate, pitch, volume, engine }) =>
+    unitsToCast(planSpeech(text), { voice, rate, pitch, volume, engine })
   )
 }
 
-export async function generateTTSStreamJson(formatedBody: Required<EdgeSchema>[], task: Task) {
+export async function generateTTSStreamJson(formatedBody: SynthesisParams[], task: Task) {
   try {
     await streamSegments(task, fromList(planJsonItems(formatedBody)))
   } catch (err) {
@@ -191,37 +193,48 @@ async function streamSegments(
   const outputStream = new PassThrough()
   let cancelled = false
   let current: Readable | null = null
+  const abort = new AbortController()
   // settles as soon as the client goes away, so no await below can outlive the request
   let onCancel: () => void = () => {}
   const cancelledP = new Promise<void>((resolve) => (onCancel = resolve))
 
-  streamToResponse(res, outputStream, {
-    headers: {
-      'content-type': 'application/octet-stream',
-      'x-generate-tts-type': 'stream',
-      'x-generate-tts-id': segment.id,
-      ...(warning ? { 'x-generate-tts-warning': warning } : {}),
-      'Access-Control-Expose-Headers': 'x-generate-tts-type, x-generate-tts-id, x-generate-tts-warning',
-    },
-    onError: (err) => `Custom error: ${err.message}`,
-    fileName: segment.id,
-    onEnd: () => {
-      task.endTask?.(task.id)
-      logger.info(`Streaming ${task.id} finished`)
-    },
-    onClose: () => {
-      cancelled = true
-      task.endTask?.(task.id)
-      logger.info(`Streaming ${task.id} closed (client disconnect / cancel)`)
-      current?.destroy()
-      onCancel()
-    },
-  })
+  const onClose = () => {
+    if (res.writableFinished || cancelled) return
+    cancelled = true
+    abort.abort()
+    task.endTask?.(task.id)
+    logger.info(`Streaming ${task.id} closed (client disconnect / cancel)`)
+    current?.destroy()
+    onCancel()
+  }
+  res.once('close', onClose)
+  if (res.destroyed) onClose()
+  let started = false
+  const startResponse = () => {
+    if (started) return
+    started = true
+    streamToResponse(res, outputStream, {
+      headers: {
+        'content-type': 'application/octet-stream',
+        'x-generate-tts-type': 'stream',
+        'x-generate-tts-id': segment.id,
+        ...(warning ? { 'x-generate-tts-warning': warning } : {}),
+        'Access-Control-Expose-Headers': 'x-generate-tts-type, x-generate-tts-id, x-generate-tts-warning',
+      },
+      fileName: segment.id,
+      onEnd: () => {
+        task.endTask?.(task.id)
+        logger.info(`Streaming ${task.id} finished`)
+      },
+    })
+  }
 
   const jsonPaths: string[] = []
   let index = 0
   let liveDone = false
   const writeOut = async (buf: Buffer) => {
+    if (cancelled) return
+    startResponse()
     if (!outputStream.write(buf)) {
       await Promise.race([
         new Promise<void>((resolve) => outputStream.once('drain', () => resolve())),
@@ -245,6 +258,9 @@ async function streamSegments(
         const { buffer, durationMs } = silentMp3(seg.silenceMs)
         await fs.writeFile(subtitlePath, JSON.stringify(toSegmentDoc([], durationMs)))
         await writeOut(buffer)
+      } else if (seg.engine === 'ming') {
+        const audio = await synthesizeMingSegment(seg, subtitlePath, abort.signal)
+        await writeOut(audio)
       } else if (!liveDone) {
         liveDone = true
         // First spoken segment is piped live for low time-to-first-audio. Only connection
@@ -262,6 +278,7 @@ async function streamSegments(
           break
         }
         current = audio
+        startResponse()
         await new Promise<void>((resolve, reject) => {
           audio.on('end', resolve)
           audio.on('error', (e) => (cancelled ? resolve() : reject(e)))
@@ -299,8 +316,13 @@ async function streamSegments(
     const error = err as Error
     logger.error(`Stream segment ${index + 1} failed: ${error.message}`)
     if (!cancelled) {
-      outputStream.emit('error', error)
-      task.endTask?.(task.id)
+      if (res.headersSent) {
+        outputStream.emit('error', error)
+        task.endTask?.(task.id)
+      } else {
+        outputStream.destroy()
+        failStream(task, error)
+      }
     }
     await cleanupTmp(tmpDir)
     return
@@ -322,6 +344,8 @@ async function streamSegments(
     logger.error(`SRT build failed: ${(err as Error).message}`)
   }
   await cleanupTmp(tmpDir)
+  if (cancelled) return
+  startResponse()
   outputStream.end()
 }
 

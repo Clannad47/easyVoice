@@ -14,6 +14,7 @@
 
 export interface SubtitleItem {
   part: string
+  kind?: 'segment'
   /** ms, relative to the owning audio (segment-local or absolute after merge) */
   start: number
   end: number
@@ -86,7 +87,7 @@ export function mergeSegmentSubtitles(
     seg.cues.forEach((item, i) => {
       if (!isValidSubtitleItem(item))
         throw new SubtitleMergeError(`Invalid subtitle item at file ${index}, item ${i}`)
-      cues.push({ part: item.part, start: item.start + offset, end: item.end + offset })
+      cues.push({ ...item, start: item.start + offset, end: item.end + offset })
     })
     const length =
       seg.durationMs ?? (seg.cues.length ? seg.cues[seg.cues.length - 1].end : 0)
@@ -132,6 +133,11 @@ export function groupCues(
   for (const w of words) {
     const part = (w.part || '').replace(/\s+/g, ' ')
     if (!part.trim()) continue
+    if (w.kind === 'segment') {
+      flush()
+      out.push({ ...w, part: part.trim() })
+      continue
+    }
     if (cur) {
       const c: SubtitleItem = cur
       const pause = w.start - c.end

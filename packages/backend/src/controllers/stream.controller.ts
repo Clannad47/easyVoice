@@ -2,12 +2,12 @@ import path from 'path'
 import { Request, Response, NextFunction } from 'express'
 import { logger } from '../utils/logger'
 import taskManager from '../utils/taskManager'
-import { EdgeSchema } from '../schema/generate'
+import type { EdgeSchema, JsonSchema } from '../schema/generate'
 import { generateTTSStream, generateTTSStreamJson } from '../services/tts.stream.service'
 import { generateId, streamWithLimit } from '../utils'
 import { preprocessTextForTts } from '../services/textNormalize'
 function formatBody(body: EdgeSchema & { openaiBaseUrl?: string; openaiKey?: string; openaiModel?: string }) {
-  const { text, pitch, voice, volume, rate, useLLM } = body
+  const { text, pitch, voice, volume, rate, engine, useLLM } = body
   const positivePercent = (value: string | undefined) => {
     if (value === '0%' || value === '0' || value === undefined || value === '') return '+0%'
     return value
@@ -20,6 +20,7 @@ function formatBody(body: EdgeSchema & { openaiBaseUrl?: string; openaiKey?: str
     text: text.trim(),
     pitch: positiveHz(pitch),
     voice: (voice || '').trim(),
+    engine,
     rate: positivePercent(rate),
     volume: positivePercent(volume),
     useLLM,
@@ -58,19 +59,19 @@ export async function createTaskStream(req: Request, res: Response, next: NextFu
 }
 export async function generateJson(req: Request, res: Response, next: NextFunction) {
   try {
-    const data = req.body?.data
+    const { data }: JsonSchema = req.body
     logger.debug('generateJson with body:', data)
-    const formatedBody = data.map((item: any) => formatBody(item))
-    const text = data.map((item: any) => item.text).join('')
+    const formatedBody = data.map((item) => formatBody({ ...item, voice: item.voice ?? '', useLLM: false }))
+    const text = data.map((item) => item.text).join('')
     const taskParams = {
       ...formatedBody[0],
       text,
     }
     const task = taskManager.createTask(taskParams)
-    const voice = formatedBody[0].voice
+    const { engine, voice } = formatedBody[0]
 
     const spoken = preprocessTextForTts(text)
-    const segment: Segment = { id: generateId(voice, spoken), text: spoken }
+    const segment: Segment = { id: generateId(engine === 'ming' ? 'ming' : voice, spoken), text: spoken }
     task.context = { req, res, segment, body: req.body }
     logger.info(`Generated stream task ID: ${task.id}`)
     generateTTSStreamJson(formatedBody, task)
