@@ -86,18 +86,24 @@ export async function generateTTSStream(params: SynthesisParams, task: Task) {
   }
 }
 
+type DialogueParams = SynthesisParams & { emotion?: string; pauseBeforeMs?: number; pauseAfterMs?: number }
+
 /**
  * /generateJson: caller supplies the segment list. Each item goes through the same plan
  * as plain text (pause markers, code-like numbers) and oversized items are split, so one
  * long item can no longer exceed Edge's 10-minute-per-request limit (#62).
  */
-export function planJsonItems(items: SynthesisParams[]): CastSegment[] {
-  return items.flatMap(({ text, voice, rate, pitch, volume, engine }) =>
-    unitsToCast(planSpeech(text), { voice, rate, pitch, volume, engine })
-  )
+export function planJsonItems(items: DialogueParams[]): CastSegment[] {
+  return items.flatMap(({ text, voice, rate, pitch, volume, engine, emotion, pauseBeforeMs, pauseAfterMs }) => {
+    const prosody = { voice, rate, pitch, volume, engine, emotion }
+    const units = planSpeech(text)
+    if (pauseBeforeMs) units.unshift({ type: 'break', ms: pauseBeforeMs })
+    if (pauseAfterMs) units.push({ type: 'break', ms: pauseAfterMs })
+    return unitsToCast(units, prosody)
+  })
 }
 
-export async function generateTTSStreamJson(formatedBody: SynthesisParams[], task: Task) {
+export async function generateTTSStreamJson(formatedBody: DialogueParams[], task: Task) {
   try {
     await streamSegments(task, fromList(planJsonItems(formatedBody)))
   } catch (err) {
@@ -232,6 +238,7 @@ async function streamSegments(
   const jsonPaths: string[] = []
   let index = 0
   let liveDone = false
+  let mingReferences: Map<string, string> | undefined
   const writeOut = async (buf: Buffer) => {
     if (cancelled) return
     startResponse()
@@ -259,7 +266,8 @@ async function streamSegments(
         await fs.writeFile(subtitlePath, JSON.stringify(toSegmentDoc([], durationMs)))
         await writeOut(buffer)
       } else if (seg.engine === 'ming') {
-        const audio = await synthesizeMingSegment(seg, subtitlePath, abort.signal)
+        if (seg.emotion) mingReferences ??= new Map()
+        const audio = await synthesizeMingSegment(seg, subtitlePath, abort.signal, mingReferences)
         await writeOut(audio)
       } else if (!liveDone) {
         liveDone = true

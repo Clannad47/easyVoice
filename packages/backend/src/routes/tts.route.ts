@@ -10,8 +10,11 @@ import {
 import { pickSchema } from '../controllers/pick.controller'
 import { ttsPluginManager } from '../tts/pluginManager'
 import { createTaskStream, generateJson } from '../controllers/stream.controller'
+import { planScript, validateScript } from '../controllers/dialogue.controller'
+import { dialogueEmotions } from '../schema/dialogue'
 import { validateJson } from '../schema/generate'
 import { mingTtsEngine } from '../tts/engines/mingTts'
+import { dialogueAIAvailable } from '../services/dialogue.service'
 
 const router = Router()
 
@@ -34,8 +37,12 @@ router.get('/engines', async (_req, res, next) => {
 
 router.get('/mingVoices', async (_req, res) => {
   try {
-    const voices = await mingTtsEngine.getVoices()
-    res.json({ code: 200, success: true, data: { voices, defaultVoice: mingTtsEngine.defaultVoice } })
+    const [voices, supportedEmotions] = await Promise.all([
+      mingTtsEngine.getVoices(),
+      mingTtsEngine.getEmotions().catch((): string[] => []),
+    ])
+    const emotions = dialogueEmotions.filter((emotion) => supportedEmotions.includes(emotion))
+    res.json({ code: 200, success: true, data: { voices, defaultVoice: mingTtsEngine.defaultVoice, emotions } })
   } catch (err) {
     res.status(503).json({ code: 503, success: false, message: (err as Error).message })
   }
@@ -47,14 +54,14 @@ router.get('/mingVoices', async (_req, res) => {
  * only to that same base URL (see validateLLM), so the page can use AI mode without one.
  */
 router.get('/llmConfig', (_req, res) => {
-  const { OPENAI_BASE_URL, OPENAI_API_KEY, MODEL_NAME } = process.env
+  const { OPENAI_BASE_URL, MODEL_NAME } = process.env
   let host = ''
   try {
     host = OPENAI_BASE_URL ? new URL(OPENAI_BASE_URL).host : ''
   } catch {
     host = ''
   }
-  const available = !!(host && OPENAI_API_KEY && MODEL_NAME)
+  const available = dialogueAIAvailable()
   res.json({
     success: true,
     code: 200,
@@ -71,5 +78,7 @@ router.post('/create', pickSchema, createTask)
 router.post('/createStream', pickSchema, createTaskStream)
 router.post('/generate', pickSchema, generateAudio)
 router.post('/generateJson', validateJson, generateJson)
+router.post('/dialogue/validate', validateScript)
+router.post('/dialogue/plan', planScript)
 
 export default router

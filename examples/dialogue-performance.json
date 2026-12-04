@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "roles": [
+    { "id": "narrator", "name": "旁白", "voice": "zh-CN-XiaoxiaoNeural", "rate": -8 },
+    { "id": "xiaoyu", "name": "小雨", "engine": "ming", "voice": "灵小柔" },
+    { "id": "azhe", "name": "阿哲", "engine": "ming", "voice": "灵小安" }
+  ],
+  "lines": [
+    { "roleId": "narrator", "text": "末班列车开走后，站台上只剩小雨一个人。", "pauseAfterMs": 720 },
+    { "roleId": "xiaoyu", "text": "你没赶上车吗？我以为你不会来了。", "emotion": "悲伤", "pauseAfterMs": 480 },
+    { "roleId": "azhe", "text": "我没上车。你还在这儿，我怎么会先走？", "pauseBeforeMs": 240, "pauseAfterMs": 480 },
+    { "roleId": "xiaoyu", "text": "真的？[pause:480ms]那我们一起走回去吧！", "emotion": "高兴", "pauseAfterMs": 720 },
+    { "roleId": "narrator", "text": "雨刚停，两个人并肩走出了车站。", "pauseAfterMs": 480 }
+  ]
+}
