@@ -10,3 +10,6 @@ run.test.sh
 run.prod.sh
 **test**.sh
 scripts/docker-compose.yml
+
+
+docs/需要的功能和交付/*
