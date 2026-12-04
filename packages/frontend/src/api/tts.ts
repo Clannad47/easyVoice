@@ -9,13 +9,24 @@ const api = axios.create({
   timeout: 60000,
 })
 
-export interface DialogueSegment {
-  text: string
-  voice: string
-  engine?: 'ming'
-  rate: string
-  pitch: string
-  volume: string
+export interface DialogueScript {
+  version: 1
+  roles: {
+    id: string
+    name: string
+    voice: string
+    engine?: 'edge' | 'ming'
+    rate?: number
+    pitch?: number
+    volume?: number
+  }[]
+  lines: {
+    roleId: string
+    text: string
+    emotion?: string
+    pauseBeforeMs?: number
+    pauseAfterMs?: number
+  }[]
 }
 
 export interface GenerateRequest {
@@ -83,6 +94,7 @@ export const getVoiceList = async () => {
 export interface MingVoiceCatalog {
   voices: { id: string; name: string; language: string }[]
   defaultVoice: string
+  emotions: string[]
 }
 
 export const getMingVoices = async () => {
@@ -164,27 +176,53 @@ export const createTaskStream = async (data: GenerateRequest, signal?: AbortSign
   return { stream: response.data as ReadableStream, fileId, warning }
 }
 
-export async function generateDialogue(data: DialogueSegment[], signal: AbortSignal) {
-  const response = await api.post<Blob>('/generateJson', { data }, {
+interface DialogueProblem {
+  message?: string
+  errors?: { message: string; path?: (string | number)[] | string }[]
+}
+
+function dialogueProblem(problem: DialogueProblem | undefined, fallback: string) {
+  const issue = problem?.errors?.[0]
+  const path = Array.isArray(issue?.path) ? issue.path.join('.') : issue?.path
+  return new Error(issue ? (path ? `${path}：${issue.message}` : issue.message) : problem?.message || fallback)
+}
+
+async function prepareDialogue(path: string, payload: unknown, signal: AbortSignal, fallback: string) {
+  const response = await api.post<{ data?: DialogueScript } & DialogueProblem>(path, payload, {
+    signal,
+    validateStatus: () => true,
+  })
+  if (response.status !== 200 || !response.data?.data) throw dialogueProblem(response.data, fallback)
+  return response.data.data
+}
+
+export function validateDialogueScript(script: unknown, signal: AbortSignal) {
+  return prepareDialogue('/dialogue/validate', script, signal, '脚本验证失败，请检查 JSON 后重试。')
+}
+
+export function planDialogue(text: string, signal: AbortSignal) {
+  return prepareDialogue('/dialogue/plan', { text }, signal, 'AI 编排失败，请稍后重试。')
+}
+
+export async function generateDialogue(script: DialogueScript, signal: AbortSignal) {
+  const response = await api.post<Blob>('/generateJson', script, {
     responseType: 'blob',
     timeout: 0,
     signal,
     validateStatus: () => true,
   })
-  if (response.status !== 200) {
-    if (response.data.type.includes('application/json')) {
-      const problem = await new Response(response.data).json()
-      throw new Error(problem.message || problem.errors?.[0]?.message || '对话生成失败')
-    }
-    throw new Error('对话生成失败，请稍后重试。')
+  if (response.data.type.includes('application/json')) {
+    const problem = await new Response(response.data).json() as DialogueProblem
+    throw dialogueProblem(problem, '对话生成失败，请稍后重试。')
   }
+  if (response.status !== 200) throw new Error('对话生成失败，请稍后重试。')
 
   const fileId = response.headers['x-generate-tts-id']
   if (typeof fileId !== 'string' || !response.data.size || !/\.mp3$/i.test(fileId)) {
     throw new Error('服务未返回完整的对话音频，请重试。')
   }
   return {
-    audio: response.data.slice(0, response.data.size, 'audio/mpeg'),
+    audio: response.data.type === 'audio/mpeg' ? response.data : response.data.slice(0, response.data.size, 'audio/mpeg'),
     file: decodeURIComponent(fileId),
   }
 }

@@ -1,4 +1,5 @@
 import path from 'path'
+import { randomUUID } from 'node:crypto'
 import { Request, Response, NextFunction } from 'express'
 import { logger } from '../utils/logger'
 import taskManager from '../utils/taskManager'
@@ -61,17 +62,18 @@ export async function generateJson(req: Request, res: Response, next: NextFuncti
   try {
     const { data }: JsonSchema = req.body
     logger.debug('generateJson with body:', data)
-    const formatedBody = data.map((item) => formatBody({ ...item, voice: item.voice ?? '', useLLM: false }))
+    const formatedBody = data.map(({ emotion, pauseBeforeMs, pauseAfterMs, ...item }) => ({
+      ...formatBody({ ...item, voice: item.voice ?? '', useLLM: false }),
+      emotion,
+      pauseBeforeMs,
+      pauseAfterMs,
+    }))
     const text = data.map((item) => item.text).join('')
-    const taskParams = {
-      ...formatedBody[0],
-      text,
-    }
+    const taskParams = { text, segments: data }
     const task = taskManager.createTask(taskParams)
-    const { engine, voice } = formatedBody[0]
 
     const spoken = preprocessTextForTts(text)
-    const segment: Segment = { id: generateId(engine === 'ming' ? 'ming' : voice, spoken), text: spoken }
+    const segment: Segment = { id: generateId(`dialogue-${randomUUID()}`, spoken), text: spoken }
     task.context = { req, res, segment, body: req.body }
     logger.info(`Generated stream task ID: ${task.id}`)
     generateTTSStreamJson(formatedBody, task)

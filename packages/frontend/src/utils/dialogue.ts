@@ -1,58 +1,98 @@
-import type { DialogueSegment } from '@/api/tts'
+import type { DialogueScript } from '@/api/tts'
 
 export interface DialogueRole {
-  id: number
+  id: string | number
   name: string
   voice: string
-  rate: number | ''
-  pitch: number | ''
-  volume: number | ''
+  engine?: 'edge' | 'ming'
+  rate?: number | ''
+  pitch?: number | ''
+  volume?: number | ''
 }
 
 export interface DialogueLine {
   id: number
-  roleId: number
+  roleId: DialogueRole['id']
   text: string
-  pauseSeconds: number | ''
+  // Older drafts store the after-line pause under this name.
+  pauseSeconds?: number | ''
+  pauseBeforeSeconds?: number | ''
+  emotion?: string
 }
 
-const signed = (value: number | '', unit: string) =>
-  value === '' ? `+0${unit}` : `${value < 0 ? '' : '+'}${value}${unit}`
+const MING_VOICE_PREFIX = 'ming:'
 
-export const MING_VOICE_PREFIX = 'ming:'
-
-export function isMingVoice(voice: string) {
-  return voice.startsWith(MING_VOICE_PREFIX)
+export function dialogueRoleEngine(role: DialogueRole) {
+  // Numeric IDs identify drafts saved before the engine was stored separately.
+  return role.engine ?? (typeof role.id === 'number' && role.voice.startsWith(MING_VOICE_PREFIX) ? 'ming' : undefined)
 }
 
-export function buildDialogueSegments(roles: DialogueRole[], lines: DialogueLine[]): DialogueSegment[] {
+export function dialogueRoleVoice(role: DialogueRole) {
+  return !role.engine && dialogueRoleEngine(role) === 'ming'
+    ? role.voice.slice(MING_VOICE_PREFIX.length)
+    : role.voice
+}
+
+function pauseMs(seconds: number | '' | undefined, label: string) {
+  if (seconds === undefined || seconds === '') return undefined
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 30) {
+    throw new Error(`${label}停顿须在 0–30 秒之间。`)
+  }
+  return Math.round(seconds * 1000)
+}
+
+function prosody(value: number | '' | undefined, label: string) {
+  if (value === undefined || value === '') return undefined
+  if (!Number.isInteger(value) || value < -99 || value > 99) {
+    throw new Error(`角色「${label}」的语速、音调和音量须为 -99 至 99 之间的整数。`)
+  }
+  return value
+}
+
+export function buildDialogueScript(roles: DialogueRole[], lines: DialogueLine[]): DialogueScript {
   const roleById = new Map(roles.map((role) => [role.id, role]))
-  return lines.map((line, index) => {
+  const scriptLines = lines.map((line, index) => {
     const role = roleById.get(line.roleId)
-    const number = index + 1
-    if (!role?.voice) throw new Error(`请为第 ${number} 句的角色选择音色。`)
-    const text = line.text.trim()
-    if (!text) throw new Error(`请填写第 ${number} 句台词。`)
-    const pause = line.pauseSeconds === '' ? 0 : line.pauseSeconds
-    if (!Number.isFinite(pause) || pause < 0 || pause > 30) {
-      throw new Error(`第 ${number} 句的停顿须在 0–30 秒之间。`)
-    }
-    const pauseMs = Math.round(pause * 1000)
-    const textWithPause = pauseMs ? `${text}[pause:${pauseMs}ms]` : text
-    if (isMingVoice(role.voice)) {
-      return {
-        text: textWithPause,
-        engine: 'ming',
-        voice: role.voice.slice(MING_VOICE_PREFIX.length),
-        rate: '+0%', pitch: '+0Hz', volume: '+0%',
-      }
+    const label = `第 ${index + 1} 句`
+    if (!role || !dialogueRoleVoice(role).trim()) throw new Error(`请为${label}的角色选择音色。`)
+    if (!line.text.trim()) throw new Error(`请填写${label}台词。`)
+    if (line.emotion && dialogueRoleEngine(role) !== 'ming') {
+      throw new Error(`${label}的角色不支持情绪，请重置情绪或改用 Ming 音色。`)
     }
     return {
-      text: textWithPause,
-      voice: role.voice,
-      rate: signed(role.rate, '%'),
-      pitch: signed(role.pitch, 'Hz'),
-      volume: signed(role.volume, '%'),
+      roleId: String(line.roleId),
+      text: line.text,
+      emotion: line.emotion || undefined,
+      pauseBeforeMs: pauseMs(line.pauseBeforeSeconds, `${label}的句前`),
+      pauseAfterMs: pauseMs(line.pauseSeconds, `${label}的句后`),
     }
   })
+
+  return {
+    version: 1,
+    roles: roles.map((role, index) => {
+      const name = role.name.trim() || `角色 ${index + 1}`
+      const voice = dialogueRoleVoice(role)
+      if (!voice.trim()) throw new Error(`请为角色「${name}」选择音色，或删除未使用的角色。`)
+      return {
+        id: String(role.id), name, voice, engine: dialogueRoleEngine(role),
+        rate: prosody(role.rate, name), pitch: prosody(role.pitch, name), volume: prosody(role.volume, name),
+      }
+    }),
+    lines: scriptLines,
+  }
+}
+
+export function scriptToDialogueDraft(script: DialogueScript): { roles: DialogueRole[]; lines: DialogueLine[] } {
+  return {
+    roles: script.roles.map((role) => ({ ...role })),
+    lines: script.lines.map(({ roleId, text, emotion, pauseBeforeMs, pauseAfterMs }, index) => ({
+      id: index + 1,
+      roleId,
+      text,
+      emotion,
+      pauseBeforeSeconds: pauseBeforeMs === undefined ? undefined : pauseBeforeMs / 1000,
+      pauseSeconds: pauseAfterMs === undefined ? undefined : pauseAfterMs / 1000,
+    })),
+  }
 }

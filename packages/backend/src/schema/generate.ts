@@ -2,6 +2,7 @@ import { config, DIRECT_GEN_LIMIT, LIMIT_TEXT_LENGTH, LIMIT_TEXT_LENGTH_ERROR_ME
 import { NextFunction, Response, Request } from 'express'
 import { z } from 'zod'
 import { logger } from '../utils/logger'
+import { dialogueEngine, dialoguePerformance, dialogueScriptSchema, scriptToSegments } from './dialogue'
 import {
   assertSafeOpenaiBaseUrlResolved,
   isOperatorBaseUrl,
@@ -12,7 +13,7 @@ import {
 
 export { sameBaseUrl }
 
-const synthesisEngine = z.enum(['edge', 'ming']).optional()
+const synthesisEngine = dialogueEngine.optional()
 
 export const edgeSchema = z.object({
   text: z.string().trim().min(5, { message: '文本最少 5 字符！' }),
@@ -55,9 +56,13 @@ const dataItemSchema = z.object({
   rate: z.string().default(''),
   pitch: z.string().default(''),
   volume: z.string().default(''),
+  ...dialoguePerformance,
 }).refine((item) => item.engine === 'ming' || item.voice, {
   path: ['voice'],
   message: '语音类型不能为空',
+}).refine((item) => !item.emotion || item.engine === 'ming', {
+  path: ['emotion'],
+  message: '只有 Ming 本地音色支持情绪。',
 })
 
 const jsonSchema = z.object({
@@ -169,7 +174,10 @@ export const validateLLM = (req: Request, res: Response, next: NextFunction) => 
 }
 export const validateJson = (req: Request, res: Response, next: NextFunction) => {
   try {
-    const body = jsonSchema.parse(req.body)
+    const payload = req.body
+    const body = payload?.version !== undefined || payload?.roles !== undefined || payload?.lines !== undefined
+      ? { data: scriptToSegments(dialogueScriptSchema.parse(payload)) }
+      : jsonSchema.parse(payload)
     if (LIMIT_TEXT_LENGTH) {
       const length = body.data.reduce((sum, item) => sum + item.text.length, 0)
       if (length > LIMIT_TEXT_LENGTH) {

@@ -1,25 +1,30 @@
 import { defineStore } from 'pinia'
-import type { DialogueLine, DialogueRole } from '@/utils/dialogue'
+import type { DialogueScript } from '@/api/tts'
+import { scriptToDialogueDraft, type DialogueLine, type DialogueRole } from '@/utils/dialogue'
 
-const makeRole = (id: number, name = '', voice = ''): DialogueRole => ({
+const makeRole = (id: string, name = '', voice = ''): DialogueRole => ({
   id, name, voice, rate: 0, pitch: 0, volume: 0,
 })
-const makeLine = (id: number, roleId: number): DialogueLine => ({
+const makeLine = (id: number, roleId: DialogueRole['id']): DialogueLine => ({
   id, roleId, text: '', pauseSeconds: 0,
 })
 
 export const useDialogueStore = defineStore('dialogue', {
   state: () => ({
     roles: [
-      makeRole(1, '角色 A', 'zh-CN-XiaoxiaoNeural'),
-      makeRole(2, '角色 B', 'zh-CN-YunxiNeural'),
+      makeRole('1', '角色 A', 'zh-CN-XiaoxiaoNeural'),
+      makeRole('2', '角色 B', 'zh-CN-YunxiNeural'),
     ],
-    lines: [makeLine(3, 1), makeLine(4, 2)],
+    lines: [makeLine(3, '1'), makeLine(4, '2')],
     nextId: 5,
   }),
   actions: {
     addRole() {
-      this.roles.push(makeRole(this.nextId++))
+      let id: string
+      do {
+        id = String(this.nextId++)
+      } while (this.roles.some((role) => String(role.id) === id))
+      this.roles.push(makeRole(id))
     },
     addLine() {
       const lastRoleId = this.lines[this.lines.length - 1].roleId
@@ -35,10 +40,14 @@ export const useDialogueStore = defineStore('dialogue', {
     removeLine(index: number) {
       if (this.lines.length > 1) this.lines.splice(index, 1)
     },
-    removeRole(id: number) {
+    removeRole(id: DialogueRole['id']) {
       if (this.roles.length > 1 && !this.lines.some((line) => line.roleId === id)) {
         this.roles = this.roles.filter((role) => role.id !== id)
       }
+    },
+    replaceDraft(script: DialogueScript) {
+      const draft = scriptToDialogueDraft(script)
+      this.$patch({ ...draft, nextId: draft.lines.length + 1 })
     },
   },
   persist: true,

@@ -85,6 +85,7 @@ export interface CastSegment {
   text: string
   voice: string
   engine?: SynthesisParams['engine']
+  emotion?: string
   rate: string
   pitch: string
   volume: string
@@ -93,7 +94,7 @@ export interface CastSegment {
   silenceMs?: number
 }
 
-type Prosody = Pick<CastSegment, 'voice' | 'rate' | 'pitch' | 'volume' | 'engine'>
+type Prosody = Pick<CastSegment, 'voice' | 'rate' | 'pitch' | 'volume' | 'engine' | 'emotion'>
 
 /** Speech plan → cast list with one voice (plain / json modes). */
 export function unitsToCast(units: SpeechUnit[], prosody: Prosody): CastSegment[] {

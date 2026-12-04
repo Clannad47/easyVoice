@@ -138,9 +138,32 @@ curl -sS -o output.srt "http://localhost:3000/api/v1/tts/download/${ID%.mp3}.srt
 
 ### 角色自定义
 
-网页导航打开「对话配音」：先给角色选音色，再逐句选角色、填写台词、调整顺序。每句可设置 0–30 秒句后停顿，也可在台词中使用停顿标记。草稿保存在当前浏览器中，合成后可试听并下载 MP3 和 SRT。
+网页导航打开「对话配音」：给角色选音色，再逐句编排台词，设置句前、句后停顿和情绪。句内仍可用 `(((停顿2秒)))`。支持导入、导出同一份 JSON 台本。配置了 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME` 后，还可用「AI 编排台本」把原文发给服务器配置的 AI，检查并编辑生成的角色和台词后再合成。草稿保存在当前浏览器中，生成后可试听并下载 MP3 和 SRT。
 
-启动服务后尝试在命令行运行下述命令：
+#### JSON 台本（网页与 API 共用）
+
+可直接下载 [完整台本样例：末班列车](./examples/dialogue-performance.json)，导入网页「对话配音」，或作为 `POST /api/v1/tts/generateJson` 的请求体。下面是最小结构示例：
+
+```json
+{
+  "version": 1,
+  "roles": [
+    { "id": "narrator", "name": "旁白", "voice": "zh-CN-XiaoxiaoNeural" },
+    { "id": "guest", "name": "来客", "engine": "ming", "voice": "灵小柔" }
+  ],
+  "lines": [
+    { "roleId": "narrator", "text": "门外传来脚步声。", "pauseAfterMs": 500 },
+    { "roleId": "guest", "text": "你真的来了！", "emotion": "高兴", "pauseBeforeMs": 300 }
+  ]
+}
+```
+
+- `roles[].id` 唯一，`lines[].roleId` 必须引用已声明的角色。按 `lines` 顺序合成。角色的 `engine` 默认为 `edge`；可选 `rate`、`pitch`、`volume` 是 `-99`–`99` 的整数，仅 Edge 使用。
+- `pauseBeforeMs`、`pauseAfterMs` 分别在句前、句后插入 0–30000 毫秒的真实静音，省略则为 0；相邻的句后和句前停顿会累加。SRT 会同步顺延。
+  MP3 的实际静音精度为 24 毫秒，字幕按实际音频时长对齐。
+- `emotion` 仅用于支持 `EMOTION` 的 Ming 本地音色。同一音色可逐句切换情绪，省略则按原音色普通合成；`GET /api/v1/tts/mingVoices` 的 `data.emotions` 返回当前可选情绪。Edge 提交情绪会返回 400，不会静默忽略。
+- `POST /api/v1/tts/dialogue/validate` 接收台本，返回校验后的 `data`；`POST /api/v1/tts/dialogue/plan` 接收 `{"text":"原文"}`（最多 12000 字），返回同格式的台本 `data`，不自动合成。AI 编排使用服务器配置的凭据；公开部署应为此接口配置访问控制与限流。
+- `/generateJson` 仍兼容旧版 `{"data":[...]}`，其条目也可使用 `pauseBeforeMs`、`pauseAfterMs` 和 `emotion`。下面是旧格式示例：
 
 ```bash
 curl -X POST http://localhost:3000/api/v1/tts/generateJson \

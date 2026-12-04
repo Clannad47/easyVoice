@@ -11,8 +11,16 @@ import type { TTSEngine, TtsOptions } from '../types'
 const voicesSchema = z.object({
   voices: z.array(z.object({ id: z.string().min(1), name: z.string(), language: z.string() })),
 })
+const capabilitiesSchema = z.object({ tasks: z.array(z.string()), emotions: z.array(z.string()).optional() })
 const wavSchema = z.object({ wav_path: z.string() })
 const healthSchema = z.object({ status: z.string(), loaded: z.boolean(), error: z.string().optional() })
+
+type MingSynthesisOptions = {
+  voice?: string
+  signal?: AbortSignal
+  emotion?: string
+  referenceByVoice?: Map<string, string>
+}
 
 function mingError(message: string, cause: unknown) {
   return Object.assign(new Error(message), { cause })
@@ -62,6 +70,17 @@ export class MingTtsEngine implements TTSEngine {
     }
   }
 
+  async getEmotions(): Promise<string[]> {
+    const signal = AbortSignal.timeout(3000)
+    try {
+      const { tasks, emotions } = await this.request('/capabilities', capabilitiesSchema, { signal })
+      return tasks.includes('EMOTION') ? emotions ?? [] : []
+    } catch (err) {
+      if (signal.aborted) throw mingError('连接本地 Ming TTS 超时，请稍后重试。', err)
+      throw err
+    }
+  }
+
   async getSupportedLanguages() {
     return ['zh', 'en']
   }
@@ -70,13 +89,13 @@ export class MingTtsEngine implements TTSEngine {
     return (await this.getVoices()).map((voice) => voice.id)
   }
 
-  async synthesize(text: string, options: TtsOptions & { signal?: AbortSignal }): Promise<Buffer> {
-    const { voice, signal } = options
+  private async requestWav(route: '/tts' | '/generate', payload: object, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted()
     const timeout = AbortSignal.timeout(120_000)
-    const { wav_path: wavPath } = await this.request('/tts', wavSchema, {
+    const { wav_path: wavPath } = await this.request(route, wavSchema, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: toSpeechText(text).spoken, voice: voice || this.defaultVoice, seed: 0 }),
+      body: JSON.stringify(payload),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     }).catch((err) => {
       signal?.throwIfAborted()
@@ -86,14 +105,43 @@ export class MingTtsEngine implements TTSEngine {
     if (!path.isAbsolute(wavPath) || path.extname(wavPath).toLowerCase() !== '.wav') {
       throw new Error('Ming TTS 未返回有效的本地 WAV 路径。')
     }
-    if (!(await stat(wavPath).catch(() => null))?.isFile()) {
+    const wav = await stat(wavPath).catch(() => null)
+    signal?.throwIfAborted()
+    if (!wav?.isFile()) {
       throw new Error('EasyVoice 无法读取 Ming TTS 的 WAV 文件，请确认两个服务共享输出路径。')
     }
+    return wavPath
+  }
+
+  async synthesize(text: string, options: TtsOptions & MingSynthesisOptions): Promise<Buffer> {
+    const { signal, emotion, referenceByVoice } = options
+    const voice = options.voice || this.defaultVoice
+    const spoken = toSpeechText(text).spoken
+    if (!emotion) {
+      const wavPath = await this.requestWav('/tts', { text: spoken, voice, seed: 0 }, signal)
+      return encodeMp3(wavPath, signal)
+    }
+
+    let promptWavPath = referenceByVoice?.get(voice)
+    if (!promptWavPath) {
+      const referenceText = /^(UK|US)_/.test(voice)
+        ? 'This morning, I walked along the river.'
+        : '今天早上，我沿着河边散了步。'
+      promptWavPath = await this.requestWav('/tts', { text: referenceText, voice, seed: 0 }, signal)
+      referenceByVoice?.set(voice, promptWavPath)
+    }
+    const wavPath = await this.requestWav('/generate', {
+      task: 'EMOTION',
+      text: spoken,
+      prompt_wav_path: promptWavPath,
+      controls: { emotion },
+      seed: 0,
+    }, signal)
     return encodeMp3(wavPath, signal)
   }
 
-  async synthesizeSegment(text: string, voice: string, signal?: AbortSignal) {
-    const audio = await this.synthesize(text, { voice, signal })
+  async synthesizeSegment(text: string, options: MingSynthesisOptions) {
+    const audio = await this.synthesize(text, options)
     const durationMs = mp3DurationMs(audio)
     if (!durationMs) throw new Error('Ming TTS 未生成有效音频。')
     return { audio, durationMs }
