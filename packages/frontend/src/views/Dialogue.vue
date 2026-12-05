@@ -1,10 +1,35 @@
 <template>
   <div class="dialogue-page">
-    <header class="page-heading">
-      <div><h1>对话配音</h1><p>管理多人台本、编排角色与台词，生成配音和字幕。</p></div>
-      <div class="output-actions">
-        <el-button type="primary" native-type="button" :disabled="scriptBusy || tasksUnavailable" @click="openNameDialog('new')"><Plus :size="16" aria-hidden="true" />新建任务</el-button>
-        <el-button class="ev-ghost" native-type="button" :disabled="scriptBusy" @click="openImport"><FileUp :size="16" aria-hidden="true" />导入 JSON</el-button>
+    <header class="studio-hero">
+      <div class="hero-main">
+        <div class="hero-badge">
+          <Mic2 :size="15" aria-hidden="true" />
+          <span>声演工坊 · 多人台本</span>
+        </div>
+        <h1>对话配音</h1>
+        <p class="hero-desc">为每个角色定制音色、语速与声线韵律，逐句编排情绪、停顿与试听，一键合成自然流畅的多人对话。</p>
+        <div class="hero-stats" aria-label="台本统计">
+          <span class="stat-pill"><Users :size="13" aria-hidden="true" />{{ store.roles.length }} 个角色</span>
+          <span class="stat-pill"><MessageSquareQuote :size="13" aria-hidden="true" />{{ store.lines.length }} 句台词</span>
+          <span class="stat-pill"><Type :size="13" aria-hidden="true" />{{ totalChars }} 字</span>
+          <span v-if="totalPauseSeconds > 0" class="stat-pill"><Clock :size="13" aria-hidden="true" />停顿 {{ totalPauseSeconds.toFixed(1) }}s</span>
+        </div>
+      </div>
+      <div class="hero-actions">
+        <el-button type="primary" native-type="button" :disabled="scriptBusy || tasksUnavailable" @click="openNameDialog('new')">
+          <Plus :size="16" aria-hidden="true" />新建任务
+        </el-button>
+        <el-button class="ev-ghost" native-type="button" :disabled="scriptBusy" @click="openImport">
+          <FileUp :size="16" aria-hidden="true" />导入 JSON
+        </el-button>
+        <el-button
+          class="ev-ghost"
+          :class="{ 'is-ai-active': aiPanelOpen }"
+          native-type="button"
+          @click="aiPanelOpen = !aiPanelOpen"
+        >
+          <Sparkles :size="16" aria-hidden="true" />AI 编排
+        </el-button>
       </div>
     </header>
 
@@ -13,22 +38,33 @@
         :tasks="tasks" :active-id="task?.id" :disabled="scriptBusy" :loading="taskPending"
         :unavailable="tasksUnavailable" @open="openTask" @refresh="loadTasks()"
       />
+
       <section class="workbench" aria-label="台本编辑器">
-        <section class="panel task-tools" aria-labelledby="dialogue-current-task">
+        <section class="studio-panel task-bar" aria-labelledby="dialogue-current-task">
           <div class="section-heading">
             <div class="task-heading">
-              <p class="eyebrow">当前台本</p>
+              <div class="task-title-row">
+                <span class="eyebrow">当前台本</span>
+                <span v-if="task" class="task-status-chip" :data-status="task.status">{{ taskStatusLabel[task.status] }}</span>
+                <span v-if="task" class="revision-chip">v{{ task.revision }}</span>
+                <span v-if="task && taskDirty" class="dirty-chip">未保存</span>
+                <span v-else-if="task" class="saved-chip">已保存</span>
+              </div>
               <h2 id="dialogue-current-task" ref="taskHeading" tabindex="-1">{{ task?.title ?? '本地草稿' }}</h2>
             </div>
             <div class="output-actions">
               <el-button v-if="task" class="ev-ghost" native-type="button" :disabled="scriptBusy || taskConflict" @click="openNameDialog('rename')">重命名</el-button>
-              <el-button v-if="task" class="ev-ghost" native-type="button" :disabled="!taskDirty || taskConflict || scriptBusy" @click="saveTask()">保存台本</el-button>
+              <el-button v-if="task" type="primary" plain native-type="button" :disabled="!taskDirty || taskConflict || scriptBusy" @click="saveTask()">
+                <Save :size="15" aria-hidden="true" />保存台本
+              </el-button>
               <el-button v-else class="ev-ghost" native-type="button" :disabled="scriptBusy || tasksUnavailable" @click="openNameDialog('draft')">将草稿存为任务</el-button>
-              <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'export'" :disabled="scriptBusy" @click="exportScript">导出 JSON</el-button>
+              <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'export'" :disabled="scriptBusy" @click="exportScript">
+                <Download :size="15" aria-hidden="true" />导出 JSON
+              </el-button>
             </div>
           </div>
-          <p v-if="task" class="hint">{{ taskStatusLabel[task.status] }} · 版本 {{ task.revision }} · {{ taskDirty ? '有未保存的修改' : '已保存' }}</p>
-          <p v-else class="hint">草稿仅存于当前浏览器；存为任务后，可从列表重新打开，也可由本地 Agent 编辑。</p>
+
+          <p v-if="!task" class="hint">草稿自动保存在当前浏览器；存为任务后，可随时切换恢复、提交后台合成或由本地 Agent 编辑。</p>
           <p v-if="taskPending" class="hint" role="status">正在读取或保存任务…</p>
           <p v-else-if="taskNotice" class="hint" role="status">{{ taskNotice }}</p>
           <div v-if="taskConflict" class="conflict">
@@ -40,200 +76,189 @@
           <p v-if="exportError" class="error" role="alert">{{ exportError }}</p>
         </section>
 
-        <details class="panel script-tools">
-          <summary>AI 编排台本</summary>
-          <div class="script-fields">
-            <p v-if="aiConfigState === 'loading'" class="hint" role="status">正在检查服务器 AI 配置…</p>
-            <div v-else-if="aiConfigState === 'error'" class="voice-error">
-              <p role="alert">无法读取服务器 AI 配置。</p>
-              <el-button native-type="button" @click="loadAiConfig">重试</el-button>
-            </div>
-            <template v-else-if="aiConfig?.available">
-              <label>待编排的原文
-                <textarea v-model="sourceText" rows="4" maxlength="12000" :disabled="scriptBusy" aria-describedby="dialogue-ai-privacy" />
-              </label>
-              <p id="dialogue-ai-privacy" class="hint">原文将发送给服务器配置的 AI（{{ aiConfig.model }} · {{ aiConfig.host }}）。生成预览不会修改当前台本。</p>
-              <div class="output-actions">
-                <el-button class="ev-ghost" native-type="button" :loading="scriptAction === 'plan'" :disabled="scriptBusy || !sourceText.trim()" @click="prepareWithAI">生成台本预览</el-button>
+        <transition name="el-fade-in">
+          <section v-if="aiPanelOpen" class="studio-panel ai-panel" aria-label="AI 编排台本">
+            <div class="section-heading">
+              <div class="ai-title">
+                <Sparkles :size="17" class="ai-icon" aria-hidden="true" />
+                <h3>AI 智能编排台本</h3>
               </div>
-            </template>
-            <p v-else class="hint">服务器尚未配置 AI 编排。可以手动编辑或导入 JSON。</p>
-            <p v-if="aiScriptError" class="error" role="alert">{{ aiScriptError }}</p>
-          </div>
-        </details>
-
-    <form novalidate @submit.prevent="generate">
-      <div class="editor">
-        <section class="panel" aria-labelledby="dialogue-roles">
-          <div class="section-heading">
-            <h2 id="dialogue-roles" ref="rolesHeading" tabindex="-1">角色</h2>
-            <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="addRole">
-              <Plus :size="16" aria-hidden="true" />添加角色
-            </el-button>
-          </div>
-          <p class="hint">修改角色音色或韵律，会应用到该角色的所有台词。</p>
-          <div v-if="voiceError" class="voice-error">
-            <p role="alert">Microsoft Edge 音色列表加载失败。</p>
-            <el-button native-type="button" @click="loadVoices">重试</el-button>
-          </div>
-          <div v-if="mingVoiceError" class="voice-error">
-            <p role="alert">Ming 音色或情绪列表加载失败。</p>
-            <el-button native-type="button" @click="loadVoices">重试</el-button>
-          </div>
-          <div v-if="azureVoiceError" class="voice-error">
-            <p role="alert">Microsoft Azure 音色目录暂不可用或尚未配置。</p>
-            <el-button native-type="button" @click="loadAzureVoices">重试</el-button>
-          </div>
-          <fieldset v-for="(role, index) in store.roles" :key="role.id" class="editor-row" :disabled="editorLocked">
-            <legend>{{ role.name.trim() || `角色 ${index + 1}` }}</legend>
-            <label>
-              角色名称
-              <input :id="`dialogue-role-${role.id}`" v-model="role.name" type="text" maxlength="40" />
-            </label>
-            <div class="field">
-              <label :for="`dialogue-voice-${role.id}`">音色</label>
-              <el-select-v2
-                :id="`dialogue-voice-${role.id}`"
-                :model-value="voiceKey(role)"
-                :options="voiceOptions"
-                :loading="loadingVoices"
-                :aria-describedby="voiceProblems.has(role.id) ? `dialogue-voice-problem-${role.id}` : undefined"
-                :disabled="editorLocked || !voiceOptions.length"
-                filterable
-                placeholder="选择音色"
-                @update:model-value="selectVoice(role, $event)"
-              />
+              <button type="button" class="close-panel-btn" aria-label="收起 AI 编排" @click="aiPanelOpen = false">
+                <X :size="16" aria-hidden="true" />
+              </button>
             </div>
-            <div v-if="voiceProblems.has(role.id)" class="setting-problem">
-              <p :id="`dialogue-voice-problem-${role.id}`" class="error" role="alert">{{ voiceProblems.get(role.id) }}</p>
-              <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="role.voice = ''">清除音色</el-button>
-            </div>
-            <details>
-              <summary>语速、音调、音量</summary>
-              <div class="prosody">
-                <label v-for="field in prosodyFields" :key="field.key">
-                  {{ field.label }}
-                  <input v-model.number="role[field.key]" type="number" :min="field.key === 'rate' ? dialogueRoleRateMin(role) : -99" max="99" step="1" />
+            <div class="script-fields">
+              <p v-if="aiConfigState === 'loading'" class="hint" role="status">正在检查服务器 AI 配置…</p>
+              <div v-else-if="aiConfigState === 'error'" class="voice-error">
+                <p role="alert">无法读取服务器 AI 配置。</p>
+                <el-button native-type="button" @click="loadAiConfig">重试</el-button>
+              </div>
+              <template v-else-if="aiConfig?.available">
+                <label class="ai-label">
+                  <span>粘贴故事、文章或对话草稿</span>
+                  <textarea
+                    v-model="sourceText"
+                    rows="4"
+                    maxlength="12000"
+                    :disabled="scriptBusy"
+                    placeholder="输入一段原文，AI 会自动拆分角色、分配音色与情绪并生成可预览的台本 JSON…"
+                    aria-describedby="dialogue-ai-privacy"
+                  />
                 </label>
+                <div class="ai-footer">
+                  <p id="dialogue-ai-privacy" class="hint">将发送给服务器 AI（{{ aiConfig.model }} · {{ aiConfig.host }}），生成预览不会直接覆盖当前台本。</p>
+                  <el-button type="primary" native-type="button" :loading="scriptAction === 'plan'" :disabled="scriptBusy || !sourceText.trim()" @click="prepareWithAI">
+                    <Sparkles :size="15" aria-hidden="true" />生成台本预览
+                  </el-button>
+                </div>
+              </template>
+              <p v-else class="hint">服务器尚未配置 AI 编排。可以手动编辑或导入 JSON。</p>
+              <p v-if="aiScriptError" class="error" role="alert">{{ aiScriptError }}</p>
+            </div>
+          </section>
+        </transition>
+
+        <form novalidate @submit.prevent="generate">
+          <div class="editor">
+            <section class="studio-panel roles-panel" aria-labelledby="dialogue-roles">
+              <div class="section-heading">
+                <div>
+                  <h2 id="dialogue-roles" ref="rolesHeading" tabindex="-1">角色声线</h2>
+                  <p class="hint">设定角色音色与韵律，支持随时试听效果。</p>
+                </div>
+                <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="addRole">
+                  <Plus :size="15" aria-hidden="true" />添加角色
+                </el-button>
               </div>
-              <p v-if="dialogueRoleEngine(role) === 'ming'" class="hint">Ming 在合成后调整语速、音调和音量，可与台词情绪同时使用。音调以 200 Hz 为参考。</p>
-            </details>
-            <div v-if="mingRateTooLow(role)" class="setting-problem">
-              <p class="error" role="alert">已保留语速 {{ role.rate }}%；Ming 最低为 {{ MING_MIN_RATE }}%。请调整后再生成。</p>
-              <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="role.rate = undefined">重置语速</el-button>
-            </div>
-            <div class="role-actions">
-              <span class="hint" v-if="usedRoles.has(role.id)">使用中，改派或删除关联台词后可删除</span>
-              <el-button
-                text
-                class="ev-danger-text"
-                native-type="button"
-                :aria-label="`删除角色 ${role.name.trim() || index + 1}`"
-                :disabled="editorLocked || store.roles.length === 1 || usedRoles.has(role.id)"
-                @click="store.removeRole(role.id)"
-              >删除角色</el-button>
-            </div>
-          </fieldset>
-        </section>
 
-        <section class="panel" aria-labelledby="dialogue-lines">
-          <div class="section-heading">
-            <h2 id="dialogue-lines">台词</h2>
-            <span class="hint">{{ store.lines.length }} 句</span>
-          </div>
-          <p class="hint">台词从上到下播放。句内停顿可写 <code>(((停顿2秒)))</code>。</p>
-          <fieldset v-for="(line, index) in store.lines" :key="line.id" class="editor-row" :disabled="editorLocked">
-            <legend>第 {{ index + 1 }} 句</legend>
-            <div class="line-controls">
-              <label>
-                说话角色
-                <select v-model="line.roleId">
-                  <option v-for="(role, roleIndex) in store.roles" :key="role.id" :value="role.id">
-                    {{ role.name.trim() || `角色 ${roleIndex + 1}` }}
-                  </option>
-                </select>
-              </label>
-              <label v-if="lineEmotion.get(line.id)?.options?.length">
-                情绪
-                <select v-model="line.emotion" :aria-describedby="lineEmotion.get(line.id)?.problem ? `dialogue-emotion-${line.id}` : undefined">
-                  <option :value="lineEmotion.get(line.id)?.neutral">默认（不指定）</option>
-                  <option v-if="lineEmotion.get(line.id)?.problem" :value="line.emotion" disabled>{{ line.emotion }}（不可用）</option>
-                  <option v-for="emotion in lineEmotion.get(line.id)?.options" :key="emotion" :value="emotion">{{ emotion }}</option>
-                </select>
-              </label>
-            </div>
-            <div v-if="lineEmotion.get(line.id)?.problem" class="setting-problem">
-              <p :id="`dialogue-emotion-${line.id}`" class="error" role="alert">{{ lineEmotion.get(line.id)?.problem }}</p>
-              <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="line.emotion = undefined">重置情绪</el-button>
-            </div>
-            <div class="line-controls">
-              <label>
-                句前停顿（秒）
-                <input v-model.number="line.pauseBeforeSeconds" type="number" min="0" max="30" step="0.001" inputmode="decimal" />
-              </label>
-              <label>
-                句后停顿（秒）
-                <input v-model.number="line.pauseSeconds" type="number" min="0" max="30" step="0.001" inputmode="decimal" />
-              </label>
-            </div>
-            <label>
-              台词内容
-              <textarea :id="`dialogue-line-${line.id}`" v-model="line.text" rows="3" required />
-            </label>
-            <div class="line-actions">
-              <el-button
-                class="ev-ghost" native-type="button"
-                :aria-label="`上移第 ${index + 1} 句`" :disabled="editorLocked || index === 0"
-                @click="store.moveLine(index, -1)"
-              ><ArrowUp :size="16" aria-hidden="true" />上移</el-button>
-              <el-button
-                class="ev-ghost" native-type="button"
-                :aria-label="`下移第 ${index + 1} 句`" :disabled="editorLocked || index === store.lines.length - 1"
-                @click="store.moveLine(index, 1)"
-              ><ArrowDown :size="16" aria-hidden="true" />下移</el-button>
-              <el-button
-                text class="ev-danger-text" native-type="button"
-                :aria-label="`删除第 ${index + 1} 句`" :disabled="editorLocked || store.lines.length === 1"
-                @click="store.removeLine(index)"
-              >删除</el-button>
-            </div>
-          </fieldset>
-          <el-button class="ev-ghost" native-type="button" :disabled="editorLocked" @click="addLine">
-            <Plus :size="16" aria-hidden="true" />添加台词
-          </el-button>
-        </section>
-      </div>
+              <div v-if="voiceError" class="voice-error">
+                <p role="alert">Microsoft Edge 音色列表加载失败。</p>
+                <el-button size="small" native-type="button" @click="loadVoices">重试</el-button>
+              </div>
+              <div v-if="mingVoiceError" class="voice-error">
+                <p role="alert">Ming 音色或情绪列表加载失败。</p>
+                <el-button size="small" native-type="button" @click="loadVoices">重试</el-button>
+              </div>
+              <div v-if="azureVoiceError" class="voice-error">
+                <p role="alert">Microsoft Azure 音色目录暂不可用或尚未配置。</p>
+                <el-button size="small" native-type="button" @click="loadAzureVoices">重试</el-button>
+              </div>
 
-      <section class="panel output" aria-labelledby="dialogue-output">
-        <div class="section-heading">
-          <h2 id="dialogue-output">音频输出</h2>
-          <div class="output-actions">
-            <el-button
-              type="primary" native-type="submit" :loading="generationAction === 'submit' || fallbackBusy"
-              :disabled="scriptBusy || task?.status === 'generating' || taskConflict"
-            >{{ !task && tasksUnavailable ? '直接生成对话' : '生成对话' }}</el-button>
-            <el-button
-              v-if="task?.status === 'generating'" class="ev-ghost" native-type="button"
-              :loading="generationAction === 'cancel'" :disabled="scriptBusy || cancellationRequested" @click="cancelBackground"
-            >取消生成</el-button>
-            <el-button v-else-if="fallbackBusy" class="ev-ghost" native-type="button" @click="cancelFallback">取消生成</el-button>
+              <div class="cards-stack">
+                <DialogueRoleCard
+                  v-for="(role, index) in store.roles"
+                  :key="role.id"
+                  :role="role"
+                  :index="index"
+                  :color="getRoleColor(index)"
+                  :voice-key="voiceKey(role)"
+                  :voice-options="voiceOptions"
+                  :loading-voices="loadingVoices"
+                  :voice-problem="voiceProblems.get(role.id)"
+                  :line-count="roleLineCounts.get(role.id) ?? 0"
+                  :can-delete="store.roles.length > 1 && !usedRoles.has(role.id)"
+                  :disabled="editorLocked"
+                  :audition-state="roleAuditionState(role.id)"
+                  @select-voice="selectVoice"
+                  @remove="store.removeRole"
+                  @audition="auditionRole"
+                />
+              </div>
+            </section>
+
+            <section class="studio-panel lines-panel" aria-labelledby="dialogue-lines">
+              <div class="section-heading">
+                <div>
+                  <h2 id="dialogue-lines">台词编排</h2>
+                  <p class="hint">按顺序合成播放，点击角色标签可一键切换说话人。</p>
+                </div>
+                <span class="line-total-badge">共 {{ store.lines.length }} 句</span>
+              </div>
+
+              <div class="cards-stack">
+                <DialogueLineCard
+                  v-for="(line, index) in store.lines"
+                  :key="line.id"
+                  :line="line"
+                  :index="index"
+                  :total-lines="store.lines.length"
+                  :roles="store.roles"
+                  :color="lineRoleColor(line.roleId)"
+                  :emotion-info="lineEmotion.get(line.id)"
+                  :has-voice="lineHasVoice(line.roleId)"
+                  :can-audition="!!line.text.trim() && lineHasVoice(line.roleId)"
+                  :audition-state="lineAuditionState(line.id)"
+                  :disabled="editorLocked"
+                  @move="store.moveLine"
+                  @remove="store.removeLine"
+                  @insert-after="insertLineAfter"
+                  @duplicate="duplicateLine"
+                  @audition="auditionLine"
+                />
+              </div>
+
+              <button type="button" class="add-line-banner" :disabled="editorLocked" @click="addLine">
+                <Plus :size="17" aria-hidden="true" />
+                <span>添加下一句台词</span>
+              </button>
+            </section>
           </div>
-        </div>
-        <p v-if="outputStatus" class="hint" role="status">{{ outputStatus }}</p>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <p v-else-if="!result && !outputStatus && !task?.message" class="hint">生成后的音频和字幕会显示在这里。</p>
-        <p v-if="task?.message" class="hint" role="status">{{ task.message }}</p>
-        <div v-if="result" class="result">
-          <p class="hint">最近一次生成的对话<span v-if="task && (task.generatedRevision !== task.revision || taskDirty)"> · 台本已更新，此音频对应旧版本</span></p>
-          <audio :key="result.url" :src="result.url" controls preload="metadata" aria-label="试听对话" />
-          <div class="output-actions">
-            <a class="download" :href="downloadFile(result.file)" :download="result.file">下载 MP3</a>
-            <a class="download" :href="downloadFile(result.file.replace(/\.mp3$/i, '.srt'))">下载 SRT</a>
-          </div>
-        </div>
-        <p class="hint">{{ task ? '系统会先保存台本，再提交后台生成。' : tasksUnavailable ? '当前部署不支持后台任务；请保持页面打开，直到直接生成完成。' : '将草稿存为任务后，即可提交后台生成。' }}</p>
-      </section>
-    </form>
+
+          <section class="studio-panel output-panel" aria-labelledby="dialogue-output">
+            <div class="output-top">
+              <div class="output-info">
+                <div class="output-title-row">
+                  <AudioLines :size="18" class="output-icon" aria-hidden="true" />
+                  <h2 id="dialogue-output">音频合成与导出</h2>
+                </div>
+                <p v-if="outputStatus" class="hint" role="status">{{ outputStatus }}</p>
+                <p v-if="error" class="error" role="alert">{{ error }}</p>
+                <p v-else-if="!result && !outputStatus && !task?.message" class="hint">完成角色与台词编排后，点击右侧按钮生成完整对话 MP3 与 SRT 字幕。</p>
+                <p v-if="task?.message" class="hint" role="status">{{ task.message }}</p>
+              </div>
+
+              <div class="output-actions">
+                <el-button
+                  type="primary" size="large" native-type="submit"
+                  :loading="generationAction === 'submit' || fallbackBusy"
+                  :disabled="scriptBusy || task?.status === 'generating' || taskConflict"
+                >
+                  <Sparkles :size="16" aria-hidden="true" />{{ !task && tasksUnavailable ? '直接生成对话' : '生成完整对话' }}
+                </el-button>
+                <el-button
+                  v-if="task?.status === 'generating'" class="ev-ghost" size="large" native-type="button"
+                  :loading="generationAction === 'cancel'" :disabled="scriptBusy || cancellationRequested" @click="cancelBackground"
+                >取消生成</el-button>
+                <el-button v-else-if="fallbackBusy" class="ev-ghost" size="large" native-type="button" @click="cancelFallback">取消生成</el-button>
+              </div>
+            </div>
+
+            <div v-if="result" class="result-card">
+              <div class="result-meta">
+                <span class="result-badge">已就绪</span>
+                <span class="hint">
+                  最近一次生成的对话
+                  <span v-if="task && (task.generatedRevision !== task.revision || taskDirty)" class="stale-warn"> · 台本已更新，此音频对应旧版本</span>
+                </span>
+              </div>
+              <div class="result-player-row">
+                <audio :key="result.url" :src="result.url" controls preload="metadata" aria-label="试听对话" />
+                <div class="download-group">
+                  <a class="download-btn is-primary" :href="downloadFile(result.file)" :download="result.file">
+                    <Download :size="15" aria-hidden="true" />下载 MP3
+                  </a>
+                  <a class="download-btn" :href="downloadFile(result.file.replace(/\.mp3$/i, '.srt'))">
+                    <FileText :size="15" aria-hidden="true" />下载 SRT
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <p class="output-footnote">
+              {{ task ? '系统会自动保存当前修改，并提交后台合成任务。' : tasksUnavailable ? '当前部署不支持后台任务；请保持页面打开，直到直接生成完成。' : '点击「生成完整对话」时，如尚未保存为任务将提示命名保存。' }}
+            </p>
+          </section>
+        </form>
       </section>
     </div>
 
@@ -243,6 +268,7 @@
       :description="naming === 'import' ? '将创建独立任务，不会覆盖原任务的已保存内容。' : undefined"
       :pending="taskPending" :error="taskProblem" @close="closeNameDialog" @submit="submitName"
     />
+
     <el-dialog v-model="importVisible" title="导入 JSON 台本" width="min(94vw, 680px)" :close-on-click-modal="false" @close="closeImport">
       <div class="script-fields">
         <p class="hint">上传 v1 JSON 文件或粘贴内容。先校验和预览，再决定创建任务或替换当前台本。</p>
@@ -282,28 +308,29 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ElMessageBox } from 'element-plus'
-import { ArrowDown, ArrowUp, FileUp, Plus } from 'lucide-vue-next'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  AudioLines, Clock, Download, FileText, FileUp, MessageSquareQuote, Mic2, Plus, Save, Sparkles, Type, Users, X,
+} from 'lucide-vue-next'
+import DialogueLineCard from '@/components/DialogueLineCard.vue'
+import DialogueRoleCard, { type VoiceSelectOption } from '@/components/DialogueRoleCard.vue'
 import DialogueTaskList from '@/components/DialogueTaskList.vue'
 import DialogueTaskNameDialog from '@/components/DialogueTaskNameDialog.vue'
 import {
   downloadFile, generateDialogue, getAzureVoices, getLlmConfig, getMingVoices, getVoiceList, planDialogue, validateDialogueScript,
-  MING_MIN_RATE, type AzureVoice, type DialogueEngine, type DialogueScript, type LlmServerConfig, type MingVoiceCatalog, type Voice,
+  type AzureVoice, type DialogueEngine, type DialogueScript, type LlmServerConfig, type MingVoiceCatalog, type Voice,
 } from '@/api/tts'
 import { useDialogueStore } from '@/stores/dialogue'
 import { taskStatusLabel, useDialogueTasks } from '@/stores/dialogueTasks'
-import { buildDialogueScript, dialogueLineEmotion, dialogueRoleEngine, dialogueRoleRateMin, dialogueRoleVoice, type DialogueRole } from '@/utils/dialogue'
+import {
+  buildDialogueScript, dialogueLineEmotion, dialogueRoleEngine, dialogueRoleVoice, type DialogueLine, type DialogueRole,
+} from '@/utils/dialogue'
+import { getRoleColor } from '@/utils/dialogueStudio'
 import { friendlyVoiceName } from '@/utils/format'
 import { mapZHVoiceName } from '@/utils'
 
-const prosodyFields = [
-  { key: 'rate', label: '语速（%）' },
-  { key: 'pitch', label: '音调（Hz）' },
-  { key: 'volume', label: '音量（%）' },
-] as const
 const engineLabel: Record<DialogueEngine, string> = { edge: 'Microsoft Edge', ming: 'Ming 本地', azure: 'Microsoft Azure' }
 
-type VoiceOption = { label: string; value: string; engine: DialogueEngine; voice: string; emotions?: string[]; disabled?: boolean }
 type LineEmotion = NonNullable<ReturnType<typeof dialogueLineEmotion>>
 
 const store = useDialogueStore()
@@ -314,19 +341,44 @@ const {
   unavailable: tasksUnavailable,
 } = useDialogueTasks()
 
+const aiPanelOpen = ref(false)
+
 async function openTask(id: string) {
   if (id === task.value?.id) return
+  stopAudition()
   await loadTasks(id)
   if (task.value?.id === id) taskHeading.value?.focus()
 }
+
 const usedRoles = computed(() => new Set(store.lines.map((line) => line.roleId)))
+const roleLineCounts = computed(() => {
+  const counts = new Map<DialogueRole['id'], number>()
+  for (const line of store.lines) counts.set(line.roleId, (counts.get(line.roleId) ?? 0) + 1)
+  return counts
+})
+const roleIndexMap = computed(() => new Map(store.roles.map((r, i) => [r.id, i])))
+const lineRoleColor = (roleId: DialogueRole['id']) => getRoleColor(roleIndexMap.value.get(roleId) ?? 0)
+const lineHasVoice = (roleId: DialogueRole['id']) => {
+  const role = store.roles.find((r) => r.id === roleId)
+  return !!role?.voice && !voiceProblems.value.has(role.id)
+}
+
+const totalChars = computed(() => store.lines.reduce((sum, l) => sum + l.text.trim().length, 0))
+const totalPauseSeconds = computed(() =>
+  store.lines.reduce((sum, l) => {
+    const before = typeof l.pauseBeforeSeconds === 'number' && Number.isFinite(l.pauseBeforeSeconds) ? l.pauseBeforeSeconds : 0
+    const after = typeof l.pauseSeconds === 'number' && Number.isFinite(l.pauseSeconds) ? l.pauseSeconds : 0
+    return sum + before + after
+  }, 0)
+)
+
 const edgeVoices = shallowRef<Voice[]>()
 const mingCatalog = shallowRef<MingVoiceCatalog>()
 const azureVoices = shallowRef<AzureVoice[]>()
 const loadingAzureVoices = ref(false)
 const voiceKey = (role: DialogueRole) => role.voice ? `${dialogueRoleEngine(role) ?? 'edge'}:${dialogueRoleVoice(role)}` : ''
 const catalogOptions = computed(() => {
-  const options = new Map<string, VoiceOption>()
+  const options = new Map<string, VoiceSelectOption>()
   function add(engine: DialogueEngine, voice: string, name: string, emotions?: string[]) {
     const value = `${engine}:${voice}`
     options.set(value, { value, label: `${engineLabel[engine]} · ${name}`, engine, voice, emotions })
@@ -384,7 +436,7 @@ const lineEmotion = computed(() => {
   }
   return settings
 })
-const mingRateTooLow = (role: DialogueRole) => dialogueRoleEngine(role) === 'ming' && typeof role.rate === 'number' && role.rate < MING_MIN_RATE
+
 const loadingVoices = ref(false)
 const voiceError = computed(() => !loadingVoices.value && !edgeVoices.value?.length)
 const fallbackBusy = ref(false)
@@ -428,6 +480,94 @@ const suggestedTitle = ref('')
 const taskHeading = ref<HTMLHeadingElement>()
 const rolesHeading = ref<HTMLHeadingElement>()
 let activeScript: AbortController | undefined
+
+// Single-item audition state (for both role voice preview and per-line preview)
+const auditionTarget = ref<{ kind: 'role' | 'line'; key: string; state: 'loading' | 'playing' }>()
+let auditionAbort: AbortController | undefined
+let auditionAudio: HTMLAudioElement | undefined
+let auditionUrl: string | undefined
+
+function stopAudition() {
+  auditionAbort?.abort()
+  auditionAbort = undefined
+  if (auditionAudio) {
+    auditionAudio.pause()
+    auditionAudio.src = ''
+    auditionAudio = undefined
+  }
+  if (auditionUrl) {
+    URL.revokeObjectURL(auditionUrl)
+    auditionUrl = undefined
+  }
+  auditionTarget.value = undefined
+}
+
+function roleAuditionState(roleId: DialogueRole['id']): 'idle' | 'loading' | 'playing' {
+  const t = auditionTarget.value
+  return t?.kind === 'role' && t.key === String(roleId) ? t.state : 'idle'
+}
+
+function lineAuditionState(lineId: number): 'idle' | 'loading' | 'playing' {
+  const t = auditionTarget.value
+  return t?.kind === 'line' && t.key === String(lineId) ? t.state : 'idle'
+}
+
+async function runAudition(kind: 'role' | 'line', key: string, script: DialogueScript) {
+  const current = auditionTarget.value
+  const isSame = current?.kind === kind && current.key === key
+  stopAudition()
+  if (isSame) return
+
+  const controller = new AbortController()
+  auditionAbort = controller
+  auditionTarget.value = { kind, key, state: 'loading' }
+
+  try {
+    const { audio } = await generateDialogue(script, controller.signal)
+    if (controller.signal.aborted) return
+    const url = URL.createObjectURL(audio)
+    auditionUrl = url
+    const player = new Audio(url)
+    auditionAudio = player
+    player.onended = () => stopAudition()
+    player.onerror = () => {
+      stopAudition()
+      ElMessage.error('试听音频播放失败')
+    }
+    auditionTarget.value = { kind, key, state: 'playing' }
+    await player.play()
+  } catch (err) {
+    if (controller.signal.aborted) return
+    stopAudition()
+    ElMessage.error(err instanceof Error ? err.message : '试听合成失败，请稍后重试')
+  }
+}
+
+function auditionRole(role: DialogueRole) {
+  if (!role.voice) return
+  try {
+    const sampleName = role.name.trim() || '角色'
+    const script = buildDialogueScript(
+      [role],
+      [{ id: 0, roleId: role.id, text: `你好，我是${sampleName}，这是当前的音色与韵律试听。`, pauseSeconds: 0 }]
+    )
+    void runAudition('role', String(role.id), script)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '当前角色设置无法试听')
+  }
+}
+
+function auditionLine(line: DialogueLine) {
+  const role = store.roles.find((r) => r.id === line.roleId)
+  if (!role) return
+  try {
+    const script = buildDialogueScript([role], [{ ...line, pauseBeforeSeconds: 0, pauseSeconds: 0 }])
+    void runAudition('line', String(line.id), script)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '当前台词无法试听')
+  }
+}
+
 watch(() => task.value?.id, () => {
   fallbackStatus.value = ''
   error.value = ''
@@ -489,6 +629,19 @@ async function addRole() {
 async function addLine() {
   store.addLine()
   const line = store.lines.at(-1)!
+  await nextTick()
+  document.getElementById(`dialogue-line-${line.id}`)?.focus()
+}
+
+async function insertLineAfter(index: number) {
+  const line = store.insertLineAfter(index)
+  await nextTick()
+  document.getElementById(`dialogue-line-${line.id}`)?.focus()
+}
+
+async function duplicateLine(index: number) {
+  const line = store.duplicateLine(index)
+  if (!line) return
   await nextTick()
   document.getElementById(`dialogue-line-${line.id}`)?.focus()
 }
@@ -629,6 +782,7 @@ function replaceFromPreview() {
       return
     }
     if (signal.aborted) return
+    stopAudition()
     store.replaceDraft(script)
     fallbackStatus.value = ''
     error.value = ''
@@ -732,6 +886,7 @@ onMounted(() => {
   window.addEventListener('keydown', handleSaveShortcut)
 })
 onBeforeUnmount(() => {
+  stopAudition()
   fallbackRun?.abort()
   fallbackRun = undefined
   activeScript?.abort()
@@ -742,100 +897,532 @@ onBeforeUnmount(() => {
 
 <style scoped lang="less">
 .dialogue-page {
-  max-width: var(--ev-page-max);
+  max-width: 1240px;
   margin: 0 auto;
-  padding: clamp(24px, 5vw, 52px) 0 40px;
+  padding: clamp(20px, 4vw, 36px) 0 48px;
 }
-.page-heading { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
-.workspace, .workbench { display: grid; gap: 16px; align-items: start; min-width: 0; }
-@media @bp-desktop {
-  .workspace { grid-template-columns: minmax(220px, 1fr) minmax(0, 3.4fr); }
-  .workspace > aside { position: sticky; top: calc(var(--ev-header-h) + 12px); }
+
+.studio-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: clamp(18px, 3vw, 28px);
+  margin-bottom: 20px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(238, 242, 255, 0.88) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 8px 30px rgba(30, 41, 59, 0.06);
+  backdrop-filter: blur(14px);
 }
-.task-heading { min-width: 0; }
-.task-heading h2 { overflow-wrap: anywhere; }
-.eyebrow { font-size: 13px; color: var(--ev-muted); margin-bottom: 2px; }
-.conflict { display: grid; gap: 8px; justify-items: start; }
-h1 { margin: 0 0 8px; font-size: clamp(28px, 4vw, 36px); }
-h2 { margin: 0; font-size: 18px; }
-p { margin: 0; }
-.page-heading p, .hint { color: var(--ev-muted); }
-.hint { font-size: 14px; }
-.editor { display: grid; gap: 16px; align-items: start; }
-@media @bp-desktop {
-  .editor { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.hero-main {
+  display: grid;
+  gap: 8px;
+  max-width: 680px;
 }
-.panel {
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(94, 106, 210, 0.12);
+  color: var(--ev-accent-active);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+h1 {
+  margin: 0;
+  font-size: clamp(26px, 3.6vw, 34px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.hero-desc {
+  margin: 0;
+  color: #475569;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.hero-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #e2e8f0;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.is-ai-active {
+  border-color: var(--ev-accent) !important;
+  color: var(--ev-accent-active) !important;
+  background: #eef2ff !important;
+}
+
+.workspace,
+.workbench {
+  display: grid;
+  gap: 16px;
+  align-items: start;
   min-width: 0;
-  padding: clamp(14px, 2vw, 24px);
-  background: var(--ev-panel);
-  border: 1px solid var(--ev-border);
-  border-radius: var(--ev-radius);
 }
-.task-tools { display: grid; gap: 8px; }
-.task-tools .section-heading { margin-bottom: 0; }
-.script-tools > summary { font-weight: 600; }
-.script-fields { display: grid; gap: 12px; }
-.script-json { font-family: monospace; }
-.import-preview { padding: 12px; border: 1px solid var(--ev-border); border-radius: var(--ev-radius); overflow-wrap: anywhere; }
-.import-preview h3 { margin: 0 0 8px; font-size: 15px; }
-.preview-roles { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 10px; list-style: none; }
-.preview-roles li { border: 1px solid var(--ev-border); border-radius: 6px; padding: 3px 8px; }
-.preview-lines { display: grid; gap: 8px; margin: 0 0 12px; padding-inline-start: 24px; }
-.preview-lines .hint { display: block; }
-.import-preview .output-actions { margin-top: 12px; }
-.setting-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
-.section-heading, .role-actions, .line-actions, .output-actions, .voice-error {
+@media @bp-desktop {
+  .workspace {
+    grid-template-columns: minmax(230px, 270px) minmax(0, 1fr);
+  }
+  .workspace > aside {
+    position: sticky;
+    top: calc(var(--ev-header-h) + 14px);
+  }
+}
+
+.studio-panel {
+  min-width: 0;
+  padding: clamp(14px, 2vw, 20px);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 16px;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+}
+
+.task-bar {
+  display: grid;
+  gap: 8px;
+}
+.task-heading {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.task-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+}
+.task-status-chip,
+.revision-chip,
+.dirty-chip,
+.saved-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.task-status-chip {
+  background: #f1f5f9;
+  color: #475569;
+}
+.task-status-chip[data-status='completed'] {
+  background: #ecfdf5;
+  color: #059669;
+}
+.task-status-chip[data-status='generating'] {
+  background: #eef2ff;
+  color: var(--ev-accent);
+}
+.task-status-chip[data-status='failed'],
+.task-status-chip[data-status='interrupted'] {
+  background: #fef2f2;
+  color: var(--ev-danger);
+}
+.revision-chip {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #64748b;
+}
+.dirty-chip {
+  background: #fffbeb;
+  color: #b45309;
+}
+.saved-chip {
+  background: #f0fdf4;
+  color: #15803d;
+}
+.task-heading h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+
+.ai-panel {
+  border-color: rgba(94, 106, 210, 0.25);
+  background: linear-gradient(180deg, rgba(238, 242, 255, 0.55) 0%, rgba(255, 255, 255, 0.96) 100%);
+}
+.ai-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ai-title h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+.ai-icon {
+  color: var(--ev-accent);
+}
+.close-panel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+}
+.close-panel-btn:hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: #0f172a;
+}
+.ai-label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+.ai-label textarea {
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ev-text);
+  background: #fff;
+  border: 1px solid #dbe0ea;
+  border-radius: 10px;
+  resize: vertical;
+}
+.ai-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.editor {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+}
+@media @bp-desktop {
+  .editor {
+    grid-template-columns: minmax(310px, 1.05fr) minmax(0, 1.55fr);
+  }
+  .roles-panel {
+    position: sticky;
+    top: calc(var(--ev-header-h) + 14px);
+    max-height: calc(100vh - var(--ev-header-h) - 28px);
+    max-height: calc(100dvh - var(--ev-header-h) - 28px);
+    display: flex;
+    flex-direction: column;
+  }
+  .roles-panel .cards-stack {
+    overflow-y: auto;
+    padding: 2px 4px 4px 2px;
+    margin: -2px -4px -4px -2px;
+  }
+}
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.section-heading h2 {
+  margin: 0 0 2px;
+  font-size: 17px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.line-total-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cards-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.add-line-banner {
+  margin-top: 14px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 46px;
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #475569;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.add-line-banner:hover:not(:disabled) {
+  border-color: var(--ev-accent);
+  background: #eef2ff;
+  color: var(--ev-accent-active);
+}
+.add-line-banner:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.output-panel {
+  margin-top: 16px;
+  display: grid;
+  gap: 14px;
+}
+.output-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.output-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.output-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.output-title-row h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+.output-icon {
+  color: var(--ev-accent);
+}
+.output-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
-.section-heading, .role-actions { justify-content: space-between; }
-.section-heading { margin-bottom: 8px; }
-.el-button { min-height: var(--ev-touch); margin-left: 0; }
-.el-button svg { margin-right: 4px; }
-.editor-row {
+
+.result-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.result-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.result-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #059669;
+  font-size: 11px;
+  font-weight: 700;
+}
+.stale-warn {
+  color: #b45309;
+  font-weight: 600;
+}
+.result-player-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.result-player-row audio {
+  flex: 1;
+  min-width: 220px;
+  max-width: 560px;
+}
+.download-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid #dbe0ea;
+  background: #fff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  transition: all 0.15s ease;
+}
+.download-btn:hover {
+  border-color: var(--ev-accent);
+  color: var(--ev-accent-active);
+}
+.download-btn.is-primary {
+  background: var(--ev-accent);
+  border-color: var(--ev-accent);
+  color: #fff;
+}
+.download-btn.is-primary:hover {
+  background: var(--ev-accent-hover);
+  color: #fff;
+}
+.output-footnote {
+  margin: 0;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.script-fields {
   display: grid;
   gap: 12px;
-  min-width: 0;
-  margin: 12px 0 16px;
-  padding: 12px;
-  border: 1px solid var(--ev-border);
-  border-radius: var(--ev-radius);
 }
-legend { padding: 0 6px; font-weight: 600; overflow-wrap: anywhere; }
-label, .field { display: grid; gap: 4px; min-width: 0; }
-label { color: var(--ev-text-2); font-size: 14px; }
-input, select, textarea {
+.script-fields label {
+  display: grid;
+  gap: 4px;
+  color: var(--ev-text-2);
+  font-size: 14px;
+}
+.script-fields input,
+.script-fields textarea {
   width: 100%;
   min-width: 0;
-  min-height: var(--ev-touch);
   padding: 8px 10px;
   font: inherit;
-  font-size: 16px;
+  font-size: 14px;
   color: var(--ev-text);
   background: var(--ev-panel);
   border: 1px solid var(--el-border-color);
   border-radius: var(--el-border-radius-base);
 }
-textarea { resize: vertical; }
-input:disabled, select:disabled, textarea:disabled { background: var(--ev-bg); }
-summary { min-height: var(--ev-touch); line-height: var(--ev-touch); cursor: pointer; }
-.line-controls, .prosody { display: grid; gap: 8px; }
-.editor select { text-overflow: ellipsis; }
-.line-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-@media @bp-phone {
-  .line-controls { grid-template-columns: minmax(0, 1fr); }
+.script-json {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
-.prosody { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.line-actions { justify-content: flex-end; }
-.output { margin-top: 16px; }
-#dialogue-current-task, #dialogue-roles, textarea { scroll-margin-top: calc(var(--ev-header-h) + 12px); }
-.output > p + p { margin-top: 8px; }
-.result { display: grid; gap: 8px; margin: 12px 0; }
-.download { color: var(--ev-accent-active); }
-audio { width: 100%; max-width: 560px; }
-.download { display: inline-flex; min-height: var(--ev-touch); align-items: center; padding: 0 8px; }
-.error, .voice-error { color: var(--ev-danger); }
+.import-preview {
+  padding: 12px;
+  border: 1px solid var(--ev-border);
+  border-radius: var(--ev-radius);
+  overflow-wrap: anywhere;
+}
+.import-preview h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.preview-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  margin: 0 0 10px;
+  list-style: none;
+}
+.preview-roles li {
+  border: 1px solid var(--ev-border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 13px;
+}
+.preview-lines {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding-inline-start: 24px;
+}
+.preview-lines .hint {
+  display: block;
+}
+.import-preview .output-actions {
+  margin-top: 12px;
+}
+
+.conflict {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.voice-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: var(--ev-danger);
+  font-size: 13px;
+}
+.hint {
+  margin: 0;
+  color: #64748b;
+  font-size: 13px;
+}
+.error {
+  margin: 0;
+  color: var(--ev-danger);
+  font-size: 13px;
+}
+.el-button {
+  min-height: 38px;
+  margin-left: 0;
+}
+.el-button svg {
+  margin-right: 4px;
+}
+#dialogue-current-task,
+#dialogue-roles {
+  scroll-margin-top: calc(var(--ev-header-h) + 12px);
+}
 </style>

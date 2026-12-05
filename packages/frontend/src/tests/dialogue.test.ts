@@ -123,4 +123,24 @@ describe('dialogue scripts', () => {
     expect(() => buildDialogueScript([a], [{ ...line, pauseBeforeSeconds: seconds }])).toThrow('句前停顿须在 0–30 秒')
     expect(() => buildDialogueScript([a], [{ ...line, pauseSeconds: seconds }])).toThrow('句后停顿须在 0–30 秒')
   })
+
+  it('initializes default roles with edge engine and supports insertLineAfter / duplicateLine', () => {
+    const store = useDialogueStore(createPinia())
+    expect(store.roles.map((r) => r.engine)).toEqual(['edge', 'edge'])
+
+    store.lines[0].text = '第一句'
+    store.lines[0].pauseSeconds = 1.5
+    const dup = store.duplicateLine(0)
+    expect(dup).toBeDefined()
+    expect(store.lines).toHaveLength(3)
+    expect(store.lines[1].text).toBe('第一句')
+    expect(store.lines[1].pauseSeconds).toBe(1.5)
+    expect(store.lines[1].id).not.toBe(store.lines[0].id)
+
+    const inserted = store.insertLineAfter(0, '2')
+    expect(store.lines).toHaveLength(4)
+    expect(store.lines[1].id).toBe(inserted.id)
+    expect(store.lines[1].roleId).toBe('2')
+    expect(store.lines[1].text).toBe('')
+  })
 })
