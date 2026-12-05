@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 import type { DialogueScript } from '@/api/tts'
 import { scriptToDialogueDraft, type DialogueLine, type DialogueRole } from '@/utils/dialogue'
 
-const makeRole = (id: string, name = '', voice = ''): DialogueRole => ({
-  id, name, voice, rate: 0, pitch: 0, volume: 0,
+const makeRole = (id: string, name = '', voice = '', engine?: DialogueRole['engine']): DialogueRole => ({
+  id, name, voice, engine, rate: 0, pitch: 0, volume: 0,
 })
 const makeLine = (id: number, roleId: DialogueRole['id']): DialogueLine => ({
   id, roleId, text: '', pauseSeconds: 0,
@@ -12,8 +12,8 @@ const makeLine = (id: number, roleId: DialogueRole['id']): DialogueLine => ({
 export const useDialogueStore = defineStore('dialogue', {
   state: () => ({
     roles: [
-      makeRole('1', '角色 A', 'zh-CN-XiaoxiaoNeural'),
-      makeRole('2', '角色 B', 'zh-CN-YunxiNeural'),
+      makeRole('1', '角色 A', 'zh-CN-XiaoxiaoNeural', 'edge'),
+      makeRole('2', '角色 B', 'zh-CN-YunxiNeural', 'edge'),
     ],
     lines: [makeLine(3, '1'), makeLine(4, '2')],
     nextId: 5,
@@ -29,6 +29,19 @@ export const useDialogueStore = defineStore('dialogue', {
     addLine() {
       const lastRoleId = this.lines[this.lines.length - 1].roleId
       this.lines.push(makeLine(this.nextId++, lastRoleId))
+    },
+    insertLineAfter(index: number, roleId?: DialogueRole['id']) {
+      const targetRoleId = roleId ?? this.lines[index]?.roleId ?? this.roles[0]?.id
+      const line = makeLine(this.nextId++, targetRoleId)
+      this.lines.splice(index + 1, 0, line)
+      return line
+    },
+    duplicateLine(index: number) {
+      const source = this.lines[index]
+      if (!source) return
+      const copy: DialogueLine = { ...source, id: this.nextId++ }
+      this.lines.splice(index + 1, 0, copy)
+      return copy
     },
     moveLine(index: number, direction: -1 | 1) {
       const target = index + direction
